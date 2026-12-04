@@ -132,6 +132,13 @@ static short devfs_poll(struct vnode* vnode, struct poll_table* pt) {
 	return chrdev->ops->poll ? chrdev->ops->poll(chrdev, pt) : POLL_EVENTS_DEFAULT;
 }
 
+static int devfs_isatty(struct vnode* vnode) {
+	struct chrdev* chrdev = live_chrdev(vnode);
+	if (!chrdev)
+		return -ENXIO;
+	return chrdev->ops->isatty ? chrdev->ops->isatty(chrdev) : -ENOTTY;
+}
+
 /* Let devices do their own locking */
 
 static int devfs_lock(struct vnode* vnode) {
@@ -160,6 +167,7 @@ static const struct vnode_ops devfs_node_ops = {
 	.close = devfs_close,
 	.read = devfs_read,
 	.write = devfs_write,
+	.resize = NULL,
 	.lookup = devfs_lookup,
 	.sync = devfs_sync,
 	.getattr = devfs_getattr,
@@ -171,6 +179,7 @@ static const struct vnode_ops devfs_node_ops = {
 	.getdents = devfs_getdents,
 	.ioctl = devfs_ioctl,
 	.poll = devfs_poll,
+	.isatty = devfs_isatty,
 	.lock = devfs_lock,
 	.unlock = devfs_unlock,
 	.inactive = devfs_inactive
