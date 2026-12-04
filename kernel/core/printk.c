@@ -8,7 +8,7 @@
 #include <crater/ringbuffer.h>
 #include <crater/panic.h>
 #include <crater/init.h>
-#include <crater/term.h>
+#include <crater/console.h>
 #include <crater/kthread.h>
 #include <crater/sched.h>
 
@@ -87,7 +87,7 @@ static void print_message(int level, const char* msg) {
 	spinlock_release_irq_restore(&printk_hook_lock, &irq_flags);
 
 	if (level <= atomic_load_explicit(&current_level, memory_order_relaxed))
-		term_write(msg, strlen(msg));
+		console_echo(msg, strlen(msg));
 }
 
 static void write_time(const struct printk_record* record, char** buf, size_t* bufsize) {
