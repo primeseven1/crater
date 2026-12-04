@@ -1,0 +1,5 @@
+menu "TTY"
+
+source "drivers/tty/vt/Kconfig"
+
+endmenu
