@@ -1,11 +1,23 @@
 #pragma once
 
 #include <crater/irq.h>
+#include <crater/input.h>
+
+enum i8042_led_state {
+	I8042_LED_IDLE,
+	I8042_LED_WAIT_CMD_ACK, /* Sent 0xed, waiting for the ACK before sending the mask */
+	I8042_LED_WAIT_MASK_ACK /* Sent the mask */
+};
 
 struct i8042_keyboard {
 	unsigned int irq;
-	struct keyboard* kbd;
 	bool in_extended;
+	struct input_device input;
+	spinlock_t led_lock;
+	enum i8042_led_state led_state;
+	u8 led_mask, led_next; /* Latest requested */
+	bool led_dirty, led_ready;
+	unsigned int led_resends;
 };
 
 #define I8042_IO_DATA 0x60
@@ -23,6 +35,7 @@ struct i8042_keyboard {
 #define I8042_COMMAND_ENABLE_P1 0xae
 #define I8042_COMMAND_WRITE_P2 0xd4
 
+#define I8042_PORT_COMMAND_SET_LEDS 0xed
 #define I8042_PORT_COMMAND_ENABLE_SCANNING 0xf4
 #define I8042_PORT_COMMAND_DISABLE_SCANNING 0xf5
 #define I8042_PORT_COMMAND_RESET_SELF_TEST 0xff
@@ -50,3 +63,5 @@ void i8042_port_command(int port, u8 command);
 int i8042_port_reset_selftest(int port);
 int i8042_disable_scanning(int port);
 int i8042_enable_scanning(int port);
+void i8042_keyboard_set_leds(struct input_device* input, unsigned int leds);
+void i8042_keyboard_make_leds_ready(struct i8042_keyboard* device);

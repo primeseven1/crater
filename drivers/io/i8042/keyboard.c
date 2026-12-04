@@ -49,11 +49,77 @@ static const u8 ext_codes[] = {
 	[0x53] = KEYCODE_DELETE
 };
 
+#define I8042_LED_MAX_RESENDS 3
+#define I8042_LED_SCROLLLOCK (1 << 0)
+#define I8042_LED_NUMLOCK (1 << 1)
+#define I8042_LED_CAPSLOCK (1 << 2)
+
+static u8 leds_to_mask(unsigned int leds) {
+	u8 mask = 0;
+	if (leds & INPUT_LED_SCROLLLOCK)
+		mask |= I8042_LED_SCROLLLOCK;
+	if (leds & INPUT_LED_NUMLOCK)
+		mask |= I8042_LED_NUMLOCK;
+	if (leds & INPUT_LED_CAPSLOCK)
+		mask |= I8042_LED_CAPSLOCK;
+	return mask;
+}
+
+static void led_start(struct i8042_keyboard* device) {
+	device->led_mask = device->led_next;
+	device->led_dirty = false;
+	device->led_resends = 0;
+	device->led_state = I8042_LED_WAIT_CMD_ACK;
+	i8042_data_write(I8042_PORT_COMMAND_SET_LEDS);
+}
+
+void i8042_keyboard_set_leds(struct input_device* input, unsigned int leds) {
+	struct i8042_keyboard* device = container_of(input, struct i8042_keyboard, input);
+
+	unsigned long irq_flags;
+	spinlock_acquire_irq_save(&device->led_lock, &irq_flags);
+
+	device->led_next = leds_to_mask(leds);
+	if (device->led_ready && device->led_state == I8042_LED_IDLE)
+		led_start(device);
+	else
+		device->led_dirty = true; /* Sent once the device is ready, or the current command finishes */
+
+	spinlock_release_irq_restore(&device->led_lock, &irq_flags);
+}
+
+static bool led_response(struct i8042_keyboard* device, u8 byte) {
+	bool handled = true;
+	spinlock_acquire(&device->led_lock);
+
+	if (device->led_state == I8042_LED_IDLE) {
+		handled = false;
+	} else if (byte == I8042_RESEND) {
+		if (device->led_resends++ < I8042_LED_MAX_RESENDS)
+			i8042_data_write(device->led_state == I8042_LED_WAIT_CMD_ACK ? I8042_PORT_COMMAND_SET_LEDS : device->led_mask);
+		else
+			device->led_state = I8042_LED_IDLE; /* Give up */
+	} else if (device->led_state == I8042_LED_WAIT_CMD_ACK) {
+		device->led_state = I8042_LED_WAIT_MASK_ACK;
+		device->led_resends = 0;
+		i8042_data_write(device->led_mask);
+	} else {
+		device->led_state = I8042_LED_IDLE;
+		if (device->led_dirty && device->led_next != device->led_mask)
+			led_start(device);
+	}
+
+	spinlock_release(&device->led_lock);
+	return handled;
+}
+
 static irqreturn_t i8042_keyboard_irq(unsigned int irqnum, void* devid) {
 	(void)irqnum;
 
-	struct i8042_keyboard* device = devid;
+	struct i8042_keyboard* device = (struct i8042_keyboard*)devid;
 	u8 scancode = i8042_data_read();
+	if ((scancode == I8042_ACK || scancode == I8042_RESEND) && led_response(device, scancode))
+		return IRQ_HANDLED;
 
 	/* Just return here, since another IRQ will be generated with the second keycode */
 	if (scancode == I8042_SCANCODE_EXTENDED) {
@@ -61,24 +127,29 @@ static irqreturn_t i8042_keyboard_irq(unsigned int irqnum, void* devid) {
 		return IRQ_HANDLED;
 	}
 
-	struct kb_packet packet;
-	packet.flags = 0;
-	if (scancode & I8042_SCANCODE_RELEASED) {
-		packet.flags |= KB_PACKET_FLAG_RELEASED;
-		scancode &= ~I8042_SCANCODE_RELEASED;
-	}
+	const bool pressed = !(scancode & I8042_SCANCODE_RELEASED);
+	scancode &= ~I8042_SCANCODE_RELEASED;
 
-	if (unlikely((device->in_extended && scancode >= ARRAY_SIZE(ext_codes)) ||
-				(!device->in_extended && scancode >= ARRAY_SIZE(normal_codes))))
+	const bool extended = device->in_extended;
+	device->in_extended = false;
+	if (unlikely((extended && scancode >= ARRAY_SIZE(ext_codes)) || (!extended && scancode >= ARRAY_SIZE(normal_codes))))
 		return IRQ_HANDLED;
 
-	const u8* codes = device->in_extended ? ext_codes : normal_codes;
-	device->in_extended = false;
-	packet.keycode = codes[scancode];
-	if (packet.keycode != KEYCODE_RESERVED)
-		keyboard_send_packet(device->kbd, &packet);
+	const u8* codes = extended ? ext_codes : normal_codes;
+	input_report_key(&device->input, codes[scancode], pressed); /* Ignores KEYCODE_RESERVED */
 
 	return IRQ_HANDLED;
+}
+
+void i8042_keyboard_make_leds_ready(struct i8042_keyboard* device) {
+	unsigned long irq_flags;
+	spinlock_acquire_irq_save(&device->led_lock, &irq_flags);
+
+	device->led_ready = true;
+	if (device->led_dirty && device->led_state == I8042_LED_IDLE)
+		led_start(device);
+
+	spinlock_release_irq_restore(&device->led_lock, &irq_flags);
 }
 
 int i8042_setup_keyboard_irq(struct i8042_keyboard* device) {
