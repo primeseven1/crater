@@ -65,9 +65,16 @@ __attribute__((format(printf, 1, 2)))
 int printk(const char* fmt, ...);
 
 /**
- * @brief Disable a ringbuffer and flush the ringbuffer
- * 
- * Only used when in a panic. Calling this function at any other time
- * is unsafe.
+ * @brief Disable the printk ringbuffer
+ *
+ * This function will also flush the ringbuffer.
  */
-void printk_disable_ringbuffer_and_flush(void);
+void printk_disable_ringbuffer(void);
+
+/**
+ * @brief Prepare printk for a kernel panic
+ *
+ * This function flushes and disables the ringbuffer, and
+ * releases the locks needed to handle a kernel panic.
+ */
+void printk_in_panic(void);

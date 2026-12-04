@@ -27,7 +27,7 @@ static struct ringbuffer printk_rb;
 static SPINLOCK_DEFINE(printk_rb_lock);
 static SEMAPHORE_DEFINE(printk_rb_sem, 0);
 
-static bool __atomic late = atomic_init(false);
+static bool __atomic ringbuffer_enabled = atomic_init(false);
 static SPINLOCK_DEFINE(early_lock);
 
 static void add_message_to_ringbuffer(int level, const char* msg) {
@@ -121,13 +121,12 @@ static void write_message(const struct printk_record* record, char** buf, size_t
 
 static int printk_read(char* buf, size_t bufsize, struct printk_record* out_record) {
 	int ret = 0;
-
 	unsigned long irq_flags;
 	spinlock_acquire_irq_save(&printk_rb_lock, &irq_flags);
 
 	size_t count = ringbuffer_read(&printk_rb, out_record, sizeof(*out_record));
 	if (count != 0) {
-		if (unlikely(atomic_load(&late) == false)) {
+		if (unlikely(atomic_load(&ringbuffer_enabled) == false)) {
 			/* If this path is hit, it probably (definitely) means we're in a kernel panic and need to be careful about how this ringbuffer is accessed */
 			if (count != sizeof(*out_record))
 				ret = -ENODATA;
@@ -182,19 +181,25 @@ int printk_set_hook(void (*hook)(int, int, const char*)) {
 	return err;
 }
 
-void printk_disable_ringbuffer_and_flush(void) {
-	/*
-	 * If a panic happens while writing to the ringbuffer (eg. Because of an NMI), this needs to happen
-	 * to prevent a deadlock
-	 */
+static inline void flush(void) {
+	char msg_buf[PRINTK_MAX_LEN + PRINTK_TIME_LEN + 1];
+	while (dump_message(msg_buf, sizeof(msg_buf)) == 0)
+		/* Nothing */;
+}
+
+void printk_disable_ringbuffer(void) {
+	atomic_store(&ringbuffer_enabled, false);
+	flush();
+}
+
+void printk_in_panic(void) {
+	atomic_store(&ringbuffer_enabled, false);
+
 	spinlock_release(&early_lock);
 	spinlock_release(&printk_rb_lock);
+	spinlock_release(&printk_hook_lock);
 
-	char msg_buf[PRINTK_MAX_LEN + PRINTK_TIME_LEN + 1];
-	if (atomic_exchange(&late, false) == true) {
-		while (dump_message(msg_buf, sizeof(msg_buf)) == 0)
-			/* Nothing */;
-	}
+	flush();
 }
 
 static void do_early_printk(int level, const char* message) {
@@ -207,8 +212,10 @@ static void do_early_printk(int level, const char* message) {
 
 	unsigned long irq_flags;
 	spinlock_acquire_irq_save(&early_lock, &irq_flags);
+
 	print_message(level, timebuf);
 	print_message(level, message);
+
 	spinlock_release_irq_restore(&early_lock, &irq_flags);
 }
 
@@ -232,7 +239,7 @@ int vprintk(const char* fmt, va_list va) {
 	else if (level < PRINTK_MIN_N)
 		level = PRINTK_MIN_N;
 
-	if (likely(atomic_load(&late))) {
+	if (likely(atomic_load(&ringbuffer_enabled))) {
 		add_message_to_ringbuffer(level, buf);
 		semaphore_signal(&printk_rb_sem);
 	} else {
@@ -331,7 +338,7 @@ static void printk_late_init(void) {
 	if (err)
 		panic("Failed to run printk kthread");
 
-	atomic_store(&late, true);
+	atomic_store(&ringbuffer_enabled, true);
 }
 
 INIT_TASK_DEFINE(printk_late_init_task, INIT_TASK_SCOPE_BSP, printk_late_init,

@@ -464,7 +464,10 @@ static int tty_read(struct chrdev* chrdev, struct uio* uio, int ioflags, const s
 static int tty_write(struct chrdev* chrdev, struct uio* uio, int ioflags, const struct cred* cred) {
 	(void)ioflags;
 	(void)cred;
+
 	struct tty* tty = container_of(chrdev, struct tty, chrdev);
+	if (unlikely(in_panic()))
+		spinlock_release(&tty->lock);
 
 	while (uio->resid) {
 		unsigned long irq_flags;

@@ -15,7 +15,7 @@ static void poweroff_work(uacpi_handle ctx) {
 
 	local_irq_disable();
 	smp_send_stop();
-	printk_disable_ringbuffer_and_flush();
+	printk_disable_ringbuffer();
 
 	if (uacpi_unlikely_error(status))
 		goto die;
@@ -35,7 +35,7 @@ static void reboot_work(uacpi_handle ctx) {
 
 	local_irq_disable();
 	smp_send_stop();
-	printk_disable_ringbuffer_and_flush();
+	printk_disable_ringbuffer();
 
 	uacpi_status status = uacpi_reboot();
 	if (uacpi_unlikely_error(status))
