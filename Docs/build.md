@@ -29,7 +29,7 @@ If you cloned without `--recurse-submodules`, run `git submodule update --init -
 | Path | Project | Needed for
 | --- | --- | ---
 | `drivers/acpi/uacpi` | [uACPI](https://github.com/uACPI/uACPI) | ACPI support, required
-| `drivers/liminefb/flanterm` | [Flanterm](https://github.com/Mintsuki/Flanterm.git) | Framebuffer terminal support
+| `drivers/tty/vt/flanterm` | [Flanterm](https://github.com/Mintsuki/Flanterm.git) | Framebuffer TTY support
 
 Clone with `--recurse-submodules`, or initialize them afterwards:
 
