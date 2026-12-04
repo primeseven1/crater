@@ -9,6 +9,7 @@
 #include <crater/cmdline.h>
 #include <crater/proc.h>
 #include <crater/elf.h>
+#include <crater/console.h>
 
 #include <arch/tlb.h>
 #include <arch/irq_flags.h>
@@ -87,9 +88,8 @@ static int start_init(struct vnode* vnode) {
 	if (!proc)
 		return -ENOMEM;
 
-	/* No tty, so use /dev/null for now */
 	struct vnode* console;
-	int err = vfs_open(NULL, "/dev/null", 0, &console);
+	int err = vfs_open(NULL, "/dev/console", 0, &console);
 	if (err)
 		return err;
 	err = fd_init_for_init(proc, console);
@@ -152,7 +152,6 @@ _Noreturn void kernel_main(void) {
 
 	init_task_run(&limine_base_revision_init_task); /* Sanity check the bootloader */
 	init_task_run(&printk_init_task); /* Set loglevel */
-	init_task_run(&term_init_task); /* See printk messages on the screen */
 	init_run_all_tasks();
 	smp_init_bsp_wait_for_others();
 
@@ -172,9 +171,7 @@ _Noreturn void kernel_main(void) {
 	acpi_drivers_load();
 
 	mount_root_initrd();
-
-	/* Will get removed eventually */
-	keyboard_reader_thread_init();
+	console_init();
 
 	const char* init_cmdline = cmdline_get("init");
 	struct vnode* vnode;
