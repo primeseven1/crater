@@ -2,7 +2,6 @@
 #include <crater/input.h>
 #include <crater/vfs.h>
 #include <crater/panic.h>
-#include "internal.h"
 
 struct sysrq {
 	const char* name;
@@ -76,7 +75,7 @@ static struct sysrq sysrq_arr[] = {
 	{ .name = "loglevel", .multiple_keycodes = true, .keycodes = loglevel_keycodes, .help = "Set the loglevel (0,6)", .func = sysrq_loglevel }
 };
 
-void do_sysrq(unsigned int keycode) {
+static void do_sysrq(unsigned int keycode) {
 	if (keycode == KEYCODE_H) {
 		for (size_t i = 0; i < ARRAY_SIZE(sysrq_arr); i++)
 			printk(PRINTK_INFO "sysrq: %s\n", sysrq_arr[i].help);
@@ -109,3 +108,39 @@ loop_out:
 	if (err)
 		printk(PRINTK_ERR "sysrq: %s failed with code %d\n", rq->name, err);
 }
+
+static bool sysrq_active = false;
+
+static bool sysrq_input_event(struct input_handler* handler, struct input_device* dev, const struct input_event* ev) {
+	(void)handler;
+	if (ev->keycode == KEYCODE_SYSREQ) {
+		if (ev->action == INPUT_KEY_PRESSED)
+			sysrq_active = input_key_down(dev, KEYCODE_LEFTCTRL) || input_key_down(dev, KEYCODE_RIGHTCTRL);
+		else if (ev->action == INPUT_KEY_RELEASED)
+			sysrq_active = false;
+		return false;
+	}
+
+	/* Releases always go through, so consumers never think a modifier is still held */
+	if (!sysrq_active || ev->action == INPUT_KEY_RELEASED)
+		return false;
+
+	if (ev->action == INPUT_KEY_PRESSED)
+		do_sysrq(ev->keycode);
+	return true;
+}
+
+static struct input_handler sysrq_handler = {
+	.name = "sysrq",
+	.prio = 1000,
+	.connect = NULL,
+	.disconnect = NULL,
+	.event = sysrq_input_event,
+	.private = NULL
+};
+
+static void sysrq_init(void) {
+	input_handler_register(&sysrq_handler);
+}
+
+INIT_TASK_DEFINE(sysrq_init_task, INIT_TASK_SCOPE_BSP, sysrq_init);

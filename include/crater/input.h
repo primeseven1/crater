@@ -1,18 +1,8 @@
 #pragma once
 
-#include <crater/ringbuffer.h>
 #include <crater/spinlock.h>
 #include <crater/list.h>
-#include <crater/semaphore.h>
-
-#define KB_PACKET_FLAG_RELEASED (1 << 0)
-#define KB_PACKET_FLAG_LEFTCTRL (1 << 1)
-#define KB_PACKET_FLAG_CAPSLOCK (1 << 2)
-#define KB_PACKET_FLAG_LEFTALT (1 << 3)
-#define KB_PACKET_FLAG_RIGHTALT (1 << 4)
-#define KB_PACKET_FLAG_LEFTSHIFT (1 << 5)
-#define KB_PACKET_FLAG_RIGHTSHIFT (1 << 6)
-#define KB_PACKET_FLAG_RIGHTCTRL (1 << 7)
+#include <crater/time.h>
 
 #define KEYCODE_RESERVED 0
 #define KEYCODE_ESCAPE 1
@@ -117,53 +107,165 @@
 #define KEYCODE_INSERT 100
 #define KEYCODE_DELETE 101
 
-struct kb_packet {
-	char ascii;
-	char _pad[7];
-	unsigned int keycode;
-	int flags;
-} __attribute__((packed));
-static_assert((sizeof(struct kb_packet) & (sizeof(struct kb_packet) - 1)) == 0, "");
+#define KEYCODE_MAX KEYCODE_DELETE
+#define KEYCODE_COUNT 128
 
-struct keyboard {
-	struct ringbuffer rb;
-	spinlock_t rb_lock;
-	struct semaphore sem;
-	int flags;
+enum input_led_flags {
+	INPUT_LED_SCROLLLOCK = (1u << 0),
+	INPUT_LED_NUMLOCK = (1u << 1),
+	INPUT_LED_CAPSLOCK = (1u << 2)
+};
+
+struct input_device;
+
+struct input_device_ops {
+	void (*set_leds)(struct input_device*, unsigned int);
+};
+
+enum input_key_action {
+	INPUT_KEY_RELEASED,
+	INPUT_KEY_PRESSED,
+	INPUT_KEY_REPEATED
+};
+
+struct input_event {
+	unsigned int keycode;
+	enum input_key_action action;
+	struct timespec time; /* When the driver reported it */
+};
+
+struct input_device {
+	const char* name;
+	const struct input_device_ops* ops;
+	void* private;
+	unsigned long keys_down[KEYCODE_COUNT / (sizeof(unsigned long) * 8)]; /* Only touched by the worker */
+	unsigned int leds;
+	struct list_node link;
+};
+
+struct input_handler {
+	const char* name;
+	unsigned int prio; /* Higher priorities run first */
+	void (*connect)(struct input_handler*, struct input_device*); /* Device was registered */
+	void (*disconnect)(struct input_handler*, struct input_device*); /* Device is going away */
+	bool (*event)(struct input_handler*, struct input_device*, const struct input_event*); /* Handle an event. Return true to consume */
+	void* private; /* Data for the handler */
 	struct list_node link;
 };
 
 /**
- * @brief Create a keyboard device structure
- * @return A pointer to the new structure
- */
-struct keyboard* keyboard_create(void);
-
-/**
- * @brief Destroy a keyboard device structure
- * @param keyboard The keyboard to destroy
- */
-void keyboard_destroy(struct keyboard* keyboard);
-
-/**
- * @brief Send a keyboard event packet to a device
- * @param keyboard The keyboard to write to
- * @param packet The packet to send
- */
-void keyboard_send_packet(struct keyboard* keyboard, struct kb_packet* packet);
-
-/**
- * @brief Wait for a keyboard packet to arrive
- *
- * @param keyboard[in] The keyboard to read from
- * @param out_packet[out] Where the packet data will be stored
- *
+ * @brief Register an input device
+ * @param dev The device
  * @retval 0 Successful
- * @retval -EIO Failed to read packet
+ * @retval -ENOMEM Out of memory
  */
-int keyboard_wait(struct keyboard* keyboard, struct kb_packet* out_packet);
+int input_device_register(struct input_device* dev);
 
 /**
- * @brief Will get removed
+ * @brief Unregister an input device
+ * @param dev The device
  */
-void keyboard_reader_thread_init(void);
+void input_device_unregister(struct input_device* dev);
+
+/**
+ * @brief Report a key going down or up
+ *
+ * Safe to call from an interrupt handler. The event is queued, and handlers see it
+ * later in the input worker thread.
+ *
+ * @param dev The device
+ * @param keycode The key (KEYCODE_*)
+ * @param pressed true if the key went down, false if it went up
+ */
+void input_report_key(struct input_device* dev, unsigned int keycode, bool pressed);
+
+/**
+ * @brief Check if a key is held down on a device
+ *
+ * Only meaningful from a handler callback. Reflects the event being handled.
+ *
+ * @param dev The device
+ * @param keycode The key
+ * @return true if the key is down
+ */
+bool input_key_down(const struct input_device* dev, unsigned int keycode);
+
+/**
+ * @brief Set a device's LEDs
+ *
+ * This should only be called from an input handler context.
+ *
+ * @param dev The device
+ * @param leds INPUT_LED_* flags
+ */
+void input_set_leds(struct input_device* dev, enum input_led_flags leds);
+
+/**
+ * @brief Set LED's on all registered devices
+ *
+ * This should only be called from an input event handler.
+ * If it's not, this code can set LED's with the input mutex
+ * unlocked.
+ *
+ * @param leds The LED's to set
+ */
+void input_set_leds_all(enum input_led_flags leds);
+
+/**
+ * @brief Register an input handler
+ * @param handler The handler, with name, priority, and callbacks filled in
+ */
+void input_handler_register(struct input_handler* handler);
+
+/**
+ * @brief Unregister an input handler
+ *
+ * The driver must first disable its IRQ (or stop reporting keys) before
+ * calling this function.
+ *
+ * @param handler The handler
+ */
+void input_handler_unregister(struct input_handler* handler);
+
+enum kb_mod_flags {
+	KB_MOD_LEFTSHIFT = (1u << 0),
+	KB_MOD_RIGHTSHIFT = (1u << 1),
+	KB_MOD_LEFTCTRL = (1u << 2),
+	KB_MOD_RIGHTCTRL = (1u << 3),
+	KB_MOD_LEFTALT = (1u << 4),
+	KB_MOD_RIGHTALT = (1u << 5),
+	KB_MOD_SHIFT = (KB_MOD_LEFTSHIFT | KB_MOD_RIGHTSHIFT),
+	KB_MOD_CTRL = (KB_MOD_LEFTCTRL | KB_MOD_RIGHTCTRL),
+	KB_MOD_ALT = (KB_MOD_LEFTALT | KB_MOD_RIGHTALT)
+};
+
+struct kb_state {
+	enum kb_mod_flags mods; /* KB_MOD_* held right now */
+	enum input_led_flags locks; /* INPUT_LED_* locks that are on */
+};
+
+/**
+ * @brief Update keyboard state with an event
+ *
+ * Modifiers follow the key being held. Locks toggle when the key is first pressed,
+ * not on release or repeat.
+ *
+ * @param state The state
+ * @param ev The event
+ * @return true if the key was a modifier or lock key, and produces nothing else
+ */
+bool kb_state_update(struct kb_state* state, const struct input_event* ev);
+
+/**
+ * @brief Look up the character a key produces (US layout)
+ *
+ * Keys with no character (arrows, function keys, the keypad with Num Lock off)
+ * return 0, the caller handles those by keycode. Enter gives '\r' and Backspace
+ * gives DEL (0x7f).
+ *
+ * @param state The keyboard state
+ * @param keycode The key
+ *
+ * @return The character, or zero if there is none
+ */
+char kb_keymap_lookup(const struct kb_state* state, unsigned int keycode);
