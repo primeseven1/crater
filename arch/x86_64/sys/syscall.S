@@ -11,10 +11,12 @@
 #endif /* CONFIG_KASLR */
 .align 8
 syscall_table:
-	.quad syscall_exit
-	.quad syscall_yield
-	.quad syscall_write
-	.quad syscall_writev
+	.quad syscall_exit /* 0 */
+	.quad syscall_yield /* 1 */
+	.quad syscall_read /* 2 */
+	.quad syscall_readv /* 3 */
+	.quad syscall_write /* 4 */
+	.quad syscall_writev /* 5 */
 syscall_table_end:
 .equ syscall_count, (syscall_table_end - syscall_table) / 8
 
