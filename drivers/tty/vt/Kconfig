@@ -1,0 +1,5 @@
+config DRIVER_TTY_VT
+	bool "Enable the VT driver"
+	default y
+	help
+	  "Enables a virtual TTY. Creates /dev/tty0, which is the console default."
