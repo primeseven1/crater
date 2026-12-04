@@ -125,6 +125,7 @@ struct vnode_ops {
 	int (*getdents)(struct vnode* dir, struct dirent* buf, size_t count, off_t off, size_t* out_rcount); /* Get directory entries */
 	int (*ioctl)(struct vnode*, unsigned long, void __user*, const struct cred*); /* For device vnodes, regular filesystems don't need this, even for nodes created with mknod() */
 	short (*poll)(struct vnode*, struct poll_table*); /* Return ready events. If NULL, the vnode is always ready. If defined, lock/unlock need to be overridden */
+	int (*isatty)(struct vnode*); /* Returns 0 if the vnode is a TTY, otherwise it returns -errno (usually -ENOTTY) */
 	int (*lock)(struct vnode*); /* if NULL, vnode->mtx is acquired by default */
 	int (*unlock)(struct vnode*); /* if NULL, vnode->mtx is released by default */
 	void (*inactive)(struct vnode*); /* Called when a vnode's refcount goes to zero */
@@ -191,6 +192,11 @@ struct vnode {
 	({ \
 		struct vnode* const ____vp = (vp); \
 		____vp->ops->poll ? ____vp->ops->poll(____vp, pt) : POLL_EVENTS_DEFAULT; \
+	})
+#define VOP_ISATTY(vp) \
+	({ \
+		struct vnode* const ____vp = (vp); \
+		____vp->ops->isatty ? ____vp->ops->isatty(____vp) : -ENOTTY; \
 	})
 #define VOP_LOCK(vp) \
 	({ \
