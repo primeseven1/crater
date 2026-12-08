@@ -177,16 +177,13 @@ static inline bool key_equals(const struct hashtable_node* node, const char* str
 	return node->key_size == len && memcmp(node->key, str, len) == 0;
 }
 
-static foreach_iteration_desicion_t tmpfs_foreach_isempty(struct hashtable* table, struct hashtable_node* node, void* ctx) {
-	(void)table;
-	bool* empty = ctx;
-
-	if (!key_equals(node, ".") && !key_equals(node, "..")) {
-		*empty = false;
-		return FOREACH_ITERATION_DESICION_BREAK;
+static bool directory_empty(struct tmpfs_node* tnode) {
+	struct hashtable_node* node;
+	hashtable_for_each_entry(node, tnode->un.directory) {
+		if (!key_equals(node, ".") && !key_equals(node, ".."))
+			return false;
 	}
-
-	return FOREACH_ITERATION_DESICION_CONTINUE;
+	return true;
 }
 
 static inline int remove_from_directory(struct tmpfs_node* tdvp, struct tmpfs_node* tchild, const char* name) {
@@ -206,9 +203,7 @@ static int tmpfs_rmdir(struct vnode* dvp, struct vnode* vnode, const char* name,
 		return -ENOTDIR;
 
 	struct tmpfs_node* tnode = container_of(vnode, struct tmpfs_node, vnode);
-	bool empty = true;
-	hashtable_for_each_entry(tnode->un.directory, tmpfs_foreach_isempty, &empty);
-	if (!empty)
+	if (!directory_empty(tnode))
 		return -ENOTEMPTY;
 
 	struct tmpfs_node* tdvp = container_of(dvp, struct tmpfs_node, vnode);
@@ -434,43 +429,6 @@ static void tmpfs_freelink(char* link) {
 	kfree(link);
 }
 
-struct tmpfs_dent_ctx {
-	struct dirent* buf;
-	const size_t count;
-	size_t rcount;
-	const off_t off;
-	off_t npos;
-};
-
-static foreach_iteration_desicion_t tmpfs_foreach_getdents(struct hashtable* table, struct hashtable_node* node, void* ctx) {
-	(void)table;
-	struct tmpfs_dent_ctx* data = ctx;
-	if (data->npos < data->off) {
-		data->npos++;
-		return FOREACH_ITERATION_DESICION_CONTINUE;
-	}
-	if (data->rcount == data->count)
-		return FOREACH_ITERATION_DESICION_BREAK;
-
-	struct tmpfs_node* tnode;
-	memcpy(&tnode, node->value, sizeof(typeof(tnode))); /* typeof suppresses the compiler warning */
-
-	struct dirent* entry = &data->buf[data->rcount];
-	entry->ino = tnode->attr.inode;
-	entry->off = data->npos;
-	entry->reclen = sizeof(*entry);
-	size_t name_len = node->key_size;
-	if (name_len > sizeof(entry->name) - 1)
-		name_len = sizeof(entry->name) - 1;
-	memcpy(entry->name, node->key, name_len);
-	entry->name[name_len] = '\0';
-	entry->type = vfs_posix_type(tnode->vnode.type);
-	data->rcount++;
-	data->npos++;
-
-	return FOREACH_ITERATION_DESICION_CONTINUE;
-}
-
 static int tmpfs_getdents(struct vnode* dir, struct dirent* buf, size_t count, off_t off, size_t* out_rcount) {
 	if (!dir || !buf || off < 0 || !out_rcount)
 		return -EINVAL;
@@ -483,9 +441,37 @@ static int tmpfs_getdents(struct vnode* dir, struct dirent* buf, size_t count, o
 	if (!buf)
 		return -EINVAL;
 
-	struct tmpfs_dent_ctx ctx = { .buf = buf, .count = count, .rcount = 0, .off = off, .npos = 0 };
-	hashtable_for_each_entry(container_of(dir, struct tmpfs_node, vnode)->un.directory, tmpfs_foreach_getdents, &ctx);
-	*out_rcount = ctx.rcount;
+	struct hashtable* directory = container_of(dir, struct tmpfs_node, vnode)->un.directory;
+	size_t rcount = 0;
+	off_t pos = 0;
+
+	struct hashtable_node* node;
+	hashtable_for_each_entry(node, directory) {
+		if (pos < off) {
+			pos++;
+			continue;
+		}
+		if (rcount == count)
+			break;
+
+		struct tmpfs_node* tnode;
+		memcpy(&tnode, node->value, sizeof(typeof(tnode))); /* typeof suppresses the compiler warning */
+
+		struct dirent* entry = &buf[rcount];
+		entry->ino = tnode->attr.inode;
+		entry->off = pos;
+		entry->reclen = sizeof(*entry);
+		size_t name_len = node->key_size;
+		if (name_len > sizeof(entry->name) - 1)
+			name_len = sizeof(entry->name) - 1;
+		memcpy(entry->name, node->key, name_len);
+		entry->name[name_len] = '\0';
+		entry->type = vfs_posix_type(tnode->vnode.type);
+		rcount++;
+		pos++;
+	}
+
+	*out_rcount = rcount;
 	return 0;
 }
 

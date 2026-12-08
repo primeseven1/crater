@@ -19,18 +19,29 @@ static struct vnode vfs_root = {
 };
 static LIST_HEAD_DEFINE(mounted_filesystems);
 static MUTEX_DEFINE(mounted_filesystems_mtx);
+
 static struct hashtable* fs_table;
+static MUTEX_DEFINE(fs_table_mtx);
 
 static const struct filesystem_type* get_filesystem_type_from_name(const char* name) {
 	const struct filesystem_type* ret;
-	return (hashtable_search(fs_table, name, strlen(name), &ret) == 0) ? ret : NULL;
+	mutex_acquire(&fs_table_mtx);
+	int err = hashtable_search(fs_table, name, strlen(name), &ret);
+	mutex_release(&fs_table_mtx);
+	return (err == 0) ? ret : NULL;
 }
 
 int vfs_register(const struct filesystem_type* fs_type) {
 	const struct filesystem_type* tmp;
-	if (hashtable_search(fs_table, fs_type->name, strlen(fs_type->name), &tmp) == 0)
-		return -EEXIST;
-	return hashtable_insert(fs_table, fs_type->name, strlen(fs_type->name), &fs_type);
+	const size_t name_len = strlen(fs_type->name);
+	mutex_acquire(&fs_table_mtx);
+
+	int err = -EEXIST;
+	if (hashtable_search(fs_table, fs_type->name, name_len, &tmp) != 0)
+		err = hashtable_insert(fs_table, fs_type->name, name_len, &fs_type);
+
+	mutex_release(&fs_table_mtx);
+	return err;
 }
 
 int vfs_get_filesystem_type(const char* name, const struct filesystem_type** out) {
