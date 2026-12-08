@@ -529,10 +529,11 @@ static int tty_isatty(struct chrdev* chrdev) {
 	return 0;
 }
 
-static struct tty* tty_gettty(struct chrdev* chrdev) {
+static int tty_gettty(struct chrdev* chrdev, struct tty** out) {
 	struct tty* tty = container_of(chrdev, struct tty, chrdev);
 	tty_hold(tty);
-	return tty;
+	*out = tty;
+	return 0;
 }
 
 void tty_get_termios(struct tty* tty, struct termios* termios) {
@@ -678,14 +679,14 @@ struct tty* tty_create(const struct tty_ops* ops, void* private) {
 	if (element_ringbuffer_init(&tty->lines, TTY_LINES_MAX, sizeof(u16)) != 0)
 		goto err_lines;
 
-	tty->chrdev.major = -1;
-	tty->chrdev.minor = -1;
 	tty->chrdev.ops = &tty_chrdev_ops;
 	tty->chrdev.private = tty;
 	atomic_store(&tty->chrdev.dead, false);
 	atomic_store(&tty->chrdev.refcnt, 1);
 	list_node_init(&tty->chrdev.link);
 
+	tty->major = -1;
+	tty->minor = -1;
 	tty->ops = ops;
 	tty->private = private;
 	spinlock_init(&tty->lock);
@@ -707,11 +708,10 @@ int tty_get(int major, int minor, struct tty** out) {
 		return err;
 
 	/* gettty() returns the TTY with a reference */
-	struct tty* tty = tty_chrdev->ops->gettty ? tty_chrdev->ops->gettty(tty_chrdev) : NULL;
-	if (tty)
+	struct tty* tty;
+	err = CHRDEV_GETTTY(tty_chrdev, &tty);
+	if (err == 0)
 		*out = tty;
-	else
-		err = -ENOTTY;
 
 	chrdev_release(tty_chrdev);
 	return err;
@@ -726,12 +726,40 @@ void tty_release(struct tty* tty) {
 }
 
 int tty_register(struct tty* tty, int major, int minor, const char* path, mode_t mode) {
-	tty->chrdev.major = major;
-	tty->chrdev.minor = minor;
-	return chrdev_register(&tty->chrdev, path, mode);
+	tty->major = major;
+	tty->minor = minor;
+
+	atomic_store(&tty->chrdev.unregister_allowed, false);
+	int err = chrdev_register(&tty->chrdev, major, minor);
+	if (err)
+		goto err;
+
+	const struct devfs_device_info i = { .vtype = VTYPE_CHDEV, .major = major, .minor = minor, .device.chrdev = &tty->chrdev };
+	err = devfs_register(&i, path, mode);
+	if (err) {
+		atomic_store(&tty->chrdev.unregister_allowed, true);
+		int err2 = chrdev_unregister(major, minor);
+		bug(err2 != 0 && err2 != -ENXIO && err2 != -EPERM);
+		goto err;
+	}
+
+	return 0;
+err:
+	tty->major = -1;
+	tty->minor = -1;
+	return err;
 }
 
 void tty_unregister(struct tty* tty) {
 	tty_hangup(tty);
-	chrdev_unregister(&tty->chrdev);
+
+	const struct devfs_device_info i = { .vtype = VTYPE_CHDEV, .major = tty->major, .minor = tty->minor, .device.chrdev = &tty->chrdev };
+	tty->major = -1;
+	tty->minor = -1;
+	atomic_store(&tty->chrdev.unregister_allowed, true);
+
+	int err = chrdev_unregister(i.major, i.minor);
+	bug(err != 0 && err != -ENXIO && err != -EPERM);
+	err = devfs_unregister(&i);
+	bug(err != 0 && err != -ENOENT && err != -ESTALE);
 }

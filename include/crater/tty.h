@@ -19,6 +19,7 @@ struct tty_ops {
 
 struct tty {
 	struct chrdev chrdev;
+	int major, minor;
 	const struct tty_ops* ops;
 	void* private;
 	spinlock_t lock; /* Protects everything below, except for read_wq */

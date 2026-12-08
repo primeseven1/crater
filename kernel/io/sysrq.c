@@ -16,7 +16,7 @@ struct sysrq {
 
 static int write_acpi_device(char c) {
 	struct vnode* vnode;
-	int err = vfs_open(NULL, "/dev/acpi", 0, &vnode);
+	int err = vfs_open(NULL, "/dev/acpi/acpi", 0, &vnode);
 	if (err)
 		return err;
 

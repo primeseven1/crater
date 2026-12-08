@@ -28,35 +28,25 @@ static int devfs_remove(struct vnode* dvp, struct vnode* vnode, const char* name
 	return -ENOTDIR;
 }
 
-static inline struct chrdev* live_chrdev(struct vnode* vnode) {
-	struct chrdev* chrdev = container_of(vnode, struct devfs_node, vnode)->chrdev;
-	return atomic_load(&chrdev->dead) ? NULL : chrdev;
-}
-
 static int devfs_open(struct vnode** vnode, int flags, const struct cred* cred) {
-	struct chrdev* chrdev = live_chrdev(*vnode);
-	if (!chrdev)
-		return -ENXIO;
-	return chrdev->ops->open ? chrdev->ops->open(chrdev, flags, cred) : 0;
+	struct chrdev* chrdev = container_of(*vnode, struct devfs_node, vnode)->chrdev;
+	return CHRDEV_OPEN(chrdev, flags, cred);
 }
 
+/* Even if the device is considered dead, we still need to be able to close the device */
 static int devfs_close(struct vnode* vnode, int flags, const struct cred* cred) {
-	struct devfs_node* dnode = container_of(vnode, struct devfs_node, vnode);
-	return dnode->chrdev->ops->close ? dnode->chrdev->ops->close(dnode->chrdev, flags, cred) : 0;
+	struct chrdev* chrdev = container_of(vnode, struct devfs_node, vnode)->chrdev;
+	return CHRDEV_CLOSE(chrdev, flags, cred);
 }
 
 static int devfs_read(struct vnode* vnode, struct uio* uio, int ioflags, const struct cred* cred) {
-	struct chrdev* chrdev = live_chrdev(vnode);
-	if (!chrdev)
-		return -ENXIO;
-	return chrdev->ops->read ? chrdev->ops->read(chrdev, uio, ioflags, cred) : -EINVAL;
+	struct chrdev* chrdev = container_of(vnode, struct devfs_node, vnode)->chrdev;
+	return CHRDEV_READ(chrdev, uio, ioflags, cred);
 }
 
 static int devfs_write(struct vnode* vnode, struct uio* uio, int ioflags, const struct cred* cred) {
-	struct chrdev* chrdev = live_chrdev(vnode);
-	if (!chrdev)
-		return -ENXIO;
-	return chrdev->ops->write ? chrdev->ops->write(chrdev, uio, ioflags, cred) : -EINVAL;
+	struct chrdev* chrdev = container_of(vnode, struct devfs_node, vnode)->chrdev;
+	return CHRDEV_WRITE(chrdev, uio, ioflags, cred);
 }
 
 static int devfs_lookup(struct vnode* ref, const char* name, struct vnode** out, const struct cred* cred) {
@@ -119,24 +109,18 @@ static int devfs_getdents(struct vnode* dir, struct dirent* buf, size_t count, o
 }
 
 static int devfs_ioctl(struct vnode* vnode, unsigned long req, void __user* arg, const struct cred* cred) {
-	struct chrdev* chrdev = live_chrdev(vnode);
-	if (!chrdev)
-		return -ENXIO;
-	return chrdev->ops->ioctl ? chrdev->ops->ioctl(chrdev, req, arg, cred) : -ENOTTY;
+	struct chrdev* chrdev = container_of(vnode, struct devfs_node, vnode)->chrdev;
+	return CHRDEV_IOCTL(chrdev, req, arg, cred);
 }
 
 static short devfs_poll(struct vnode* vnode, struct poll_table* pt) {
-	struct chrdev* chrdev = live_chrdev(vnode);
-	if (!chrdev)
-		return POLL_EVENTS_ALWAYS; /* POLLERR | POLLHUP */
-	return chrdev->ops->poll ? chrdev->ops->poll(chrdev, pt) : POLL_EVENTS_DEFAULT;
+	struct chrdev* chrdev = container_of(vnode, struct devfs_node, vnode)->chrdev;
+	return CHRDEV_POLL(chrdev, pt);
 }
 
 static int devfs_isatty(struct vnode* vnode) {
-	struct chrdev* chrdev = live_chrdev(vnode);
-	if (!chrdev)
-		return -ENXIO;
-	return chrdev->ops->isatty ? chrdev->ops->isatty(chrdev) : -ENOTTY;
+	struct chrdev* chrdev = container_of(vnode, struct devfs_node, vnode)->chrdev;
+	return CHRDEV_ISATTY(chrdev);
 }
 
 /* Let devices do their own locking */
@@ -287,7 +271,7 @@ static void remove_parent_directories(struct vnode* root, char* path) {
 	}
 }
 
-static inline void add_one(struct devfs_mount* dmount, struct devfs_registered_device* device) {
+static void add_one(struct devfs_mount* dmount, struct devfs_registered_device* device) {
 	const struct vattr attrs = {
 		.type = device->type,
 		.mode = device->mode,
@@ -326,7 +310,7 @@ static int register_device_locked(struct devfs_registered_device* device) {
 }
 
 int devfs_register(const struct devfs_device_info* info, const char* path, mode_t mode) {
-	if (!info || !path || !info->un.chrdev || (info->type != VTYPE_CHDEV && info->type != VTYPE_BLKDEV))
+	if (!info || !path || !info->device.chrdev || (info->vtype != VTYPE_CHDEV && info->vtype != VTYPE_BLKDEV))
 		return -EINVAL;
 
 	while (*path == '/')
@@ -347,14 +331,14 @@ int devfs_register(const struct devfs_device_info* info, const char* path, mode_
 	}
 
 	const struct cred* cred = current_cred();
-	if (info->type == VTYPE_CHDEV) {
-		device->major = info->un.chrdev->major;
-		device->minor = info->un.chrdev->minor;
+	if (info->vtype == VTYPE_CHDEV) {
+		device->major = info->major;
+		device->minor = info->minor;
 		device->type = VTYPE_CHDEV;
 		device->mode = mode;
 		device->gid = cred->gid;
 		device->uid = cred->uid;
-		device->un.chrdev = info->un.chrdev;
+		device->un.chrdev = info->device.chrdev;
 		list_node_init(&device->link);
 	} else {
 		bug("devfs_register(): VTYPE_BLKDEV unimplemented");
@@ -363,7 +347,7 @@ int devfs_register(const struct devfs_device_info* info, const char* path, mode_
 	mutex_acquire(&devfs_mtx);
 	int err = register_device_locked(device);
 	if (err == 0)
-		chrdev_hold(info->un.chrdev);
+		chrdev_hold(info->device.chrdev);
 	mutex_release(&devfs_mtx);
 	if (err) {
 		kfree(device->path);
@@ -424,7 +408,7 @@ out:
 }
 
 int devfs_unregister(const struct devfs_device_info* info) {
-	if (!info || !info->un.chrdev || (info->type != VTYPE_CHDEV && info->type != VTYPE_BLKDEV))
+	if (!info || !info->device.chrdev || (info->vtype != VTYPE_CHDEV && info->vtype != VTYPE_BLKDEV))
 		return -EINVAL;
 
 	int err = -ENOENT;
@@ -432,7 +416,7 @@ int devfs_unregister(const struct devfs_device_info* info) {
 
 	struct devfs_registered_device* device, *tmp;
 	list_for_each_entry_safe(device, tmp, &registered_devices, link) {
-		if (device->type != info->type || device->un.chrdev != info->un.chrdev)
+		if (device->type != info->vtype || device->un.chrdev != info->device.chrdev)
 			continue;
 
 		list_remove(&device->link);

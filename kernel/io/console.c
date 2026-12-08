@@ -4,34 +4,36 @@
 #include <crater/printk.h>
 #include <crater/console.h>
 
+#define TTY_AUX_MINOR_CONSOLE 1
+
 static int console_open(struct chrdev* chrdev, int flags, const struct cred* cred) {
 	struct tty* tty = (struct tty*)chrdev->private;
-	return tty->chrdev.ops->open ? tty->chrdev.ops->open(&tty->chrdev, flags, cred) : 0;
+	return CHRDEV_OPEN(&tty->chrdev, flags, cred);
 }
 
 static int console_close(struct chrdev* chrdev, int flags, const struct cred* cred) {
 	struct tty* tty = (struct tty*)chrdev->private;
-	return tty->chrdev.ops->close ? tty->chrdev.ops->close(&tty->chrdev, flags, cred) : 0;
+	return CHRDEV_CLOSE(&tty->chrdev, flags, cred);
 }
 
 static int console_read(struct chrdev* chrdev, struct uio* uio, int ioflags, const struct cred* cred) {
 	struct tty* tty = (struct tty*)chrdev->private;
-	return tty->chrdev.ops->read(&tty->chrdev, uio, ioflags, cred);
+	return CHRDEV_READ(&tty->chrdev, uio, ioflags, cred);
 }
 
 static int console_write(struct chrdev* chrdev, struct uio* uio, int ioflags, const struct cred* cred) {
 	struct tty* tty = (struct tty*)chrdev->private;
-	return tty->chrdev.ops->write(&tty->chrdev, uio, ioflags, cred);
+	return CHRDEV_WRITE(&tty->chrdev, uio, ioflags, cred);
 }
 
 static int console_ioctl(struct chrdev* chrdev, unsigned long req, void __user* arg, const struct cred* cred) {
 	struct tty* tty = (struct tty*)chrdev->private;
-	return tty->chrdev.ops->ioctl(&tty->chrdev, req, arg, cred);
+	return CHRDEV_IOCTL(&tty->chrdev, req, arg, cred);
 }
 
 static short console_poll(struct chrdev* chrdev, struct poll_table* pt) {
 	struct tty* tty = (struct tty*)chrdev->private;
-	return tty->chrdev.ops->poll(&tty->chrdev, pt);
+	return CHRDEV_POLL(&tty->chrdev, pt);
 }
 
 static int console_isatty(struct chrdev* chrdev) {
@@ -39,10 +41,11 @@ static int console_isatty(struct chrdev* chrdev) {
 	return 0;
 }
 
-static struct tty* console_gettty(struct chrdev* chrdev) {
+static int console_gettty(struct chrdev* chrdev, struct tty** out) {
 	struct tty* tty = (struct tty*)chrdev->private;
 	tty_hold(tty);
-	return tty;
+	*out = tty;
+	return 0;
 }
 
 static void console_inactive(struct chrdev* chrdev) {
@@ -63,8 +66,6 @@ static struct chrdev_ops console_chrdev_ops = {
 };
 
 static struct chrdev console_chrdev = {
-	.major = 5,
-	.minor = 1,
 	.ops = &console_chrdev_ops,
 	.private = NULL,
 	.dead = atomic_init(false),
@@ -133,10 +134,16 @@ void console_init(void) {
 	}
 
 	console_chrdev.private = tty;
-	err = chrdev_register(&console_chrdev, "console", 0600);
+	err = chrdev_register(&console_chrdev, CHRDEV_MAJOR_TTY_AUX, TTY_AUX_MINOR_CONSOLE);
 	if (err) {
 		console_chrdev.private = NULL;
 		tty_release(tty);
 		printk(PRINTK_CRIT "console: Failed to register console device: %d\n", err);
+		return;
 	}
+
+	struct devfs_device_info i = { .vtype = VTYPE_CHDEV, .major = CHRDEV_MAJOR_TTY_AUX, .minor = TTY_AUX_MINOR_CONSOLE, .device.chrdev = &console_chrdev };
+	err = devfs_register(&i, "console", 0600);
+	if (err)
+		printk(PRINTK_ERR "console: Console device registered but not in devfs: %d\n", err);
 }

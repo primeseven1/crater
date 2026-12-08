@@ -9,6 +9,8 @@
 #include <uacpi/sleep.h>
 #include <acpi/glue.h>
 
+#include "internal.h"
+
 static void poweroff_work(uacpi_handle ctx) {
 	(void)ctx;
 	uacpi_status status = uacpi_prepare_for_sleep_state(UACPI_SLEEP_STATE_S5);
@@ -87,11 +89,10 @@ static const struct chrdev_ops acpi_chrdev_ops = {
 };
 
 static struct chrdev acpi_chrdev = {
-	.major = 2,
-	.minor = 0,
 	.ops = &acpi_chrdev_ops,
 	.private = NULL,
 	.dead = atomic_init(false),
+	.unregister_allowed = atomic_init(false),
 	.refcnt = atomic_init(1),
 	.link = LIST_NODE_INITIALIZER
 };
@@ -99,13 +100,21 @@ static struct chrdev acpi_chrdev = {
 #ifdef CONFIG_DRIVER_ACPI_ENABLE_AML
 
 static void acpi_device_init(void) {
-	int err = chrdev_register(&acpi_chrdev, "acpi", 0600);
+	int err = chrdev_register(&acpi_chrdev, CHRDEV_MAJOR_ACPI, ACPI_DEVICE_MASTER);
 	if (err)
-		printk(PRINTK_ERR "acpi: Failed to register ACPI device\n");
+		return;
+
+	const struct devfs_device_info info = { .vtype = VTYPE_CHDEV, .major = CHRDEV_MAJOR_ACPI, .minor = ACPI_DEVICE_MASTER, .device.chrdev = &acpi_chrdev };
+	err = devfs_register(&info, "acpi/acpi", 0600);
+	if (err) {
+		atomic_store(&acpi_chrdev.unregister_allowed, true);
+		err = chrdev_unregister(CHRDEV_MAJOR_ACPI, ACPI_DEVICE_MASTER);
+		bug(err != 0 && err != -ENXIO && err != -EPERM);
+		atomic_store(&acpi_chrdev.unregister_allowed, false);
+	}
 }
 
 INIT_TASK_DECLARE(acpi_init_task);
 INIT_TASK_DEFINE(acpi_device_init_task, INIT_TASK_SCOPE_BSP, acpi_device_init, &acpi_init_task);
-
 
 #endif /* CONFIG_DRIVER_ACPI_ENABLE_AML */
