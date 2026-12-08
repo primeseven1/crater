@@ -1,6 +1,6 @@
 #pragma once
 
-#include <crater/types.h>
+#include <crater/compiler.h>
 #include <x86_64/asm/offsets.h>
 #include <arch-generic/context.h>
 
@@ -49,7 +49,8 @@ struct arch_x86_64_fxsave_context {
 static_assert(sizeof(struct arch_x86_64_fxsave_context) == 512, "struct arch_x86_64_fxsave_context must be exactly 512 bytes");
 
 struct arch_context_extended {
-	void* user_fsbase, *user_gsbase;
+	void __user* user_fsbase;
+	void __user* user_gsbase;
 	union {
 		struct arch_x86_64_fxsave_context* fxsave_region;
 		void* xsave_region;

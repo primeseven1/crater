@@ -17,6 +17,7 @@ syscall_table:
 	.quad syscall_readv /* 3 */
 	.quad syscall_write /* 4 */
 	.quad syscall_writev /* 5 */
+	.quad arch_syscall_prctl /* 6 */
 syscall_table_end:
 .equ syscall_count, (syscall_table_end - syscall_table) / 8
 

@@ -26,8 +26,8 @@ static u32 xsave_size = 0;
 static struct slab_cache* xsave_cache = NULL;
 
 static void save_extended_context(struct arch_context_extended* region) {
-	region->user_gsbase = (void*)(uintptr_t)arch_x86_64_rdmsr(ARCH_X86_64_MSR_KERNEL_GS_BASE);
-	region->user_fsbase = (void*)(uintptr_t)arch_x86_64_rdmsr(ARCH_X86_64_MSR_FS_BASE);
+	region->user_gsbase = (void __user*)(uintptr_t)arch_x86_64_rdmsr(ARCH_X86_64_MSR_KERNEL_GS_BASE);
+	region->user_fsbase = (void __user*)(uintptr_t)arch_x86_64_rdmsr(ARCH_X86_64_MSR_FS_BASE);
 	switch (xsave_method) {
 	case FXSAVE:
 		__asm__ volatile("fxsaveq (%0)" : : "r"(region->un.fxsave_region) : "memory");
