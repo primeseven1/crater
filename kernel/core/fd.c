@@ -243,6 +243,9 @@ int fd_dup(int old_fd, int new_fd, int fd_flags, int* out_fd) {
 }
 
 int fd_init_for_init(struct proc* init, struct vnode* console) {
+	if (!console)
+		return 0;
+
 	int fd;
 
 	/* Create the stdin file descriptor */
