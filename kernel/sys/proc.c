@@ -24,6 +24,10 @@ static struct proc kernel_proc = {
 	.refcnt = atomic_init(1)
 };
 
+struct proc* current_proc(void) {
+	return atomic_load(&current_thread()->proc);
+}
+
 int proc_get(pid_t pid, struct proc** out) {
 	if (pid != 0) {
 		int err = hashtable_search(process_table, &pid, sizeof(pid), out);

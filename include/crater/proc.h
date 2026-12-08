@@ -32,9 +32,7 @@ struct proc {
  *
  * @return A pointer to the current process
  */
-static inline struct proc* current_proc(void) {
-	return atomic_load(&current_thread()->proc);
-}
+struct proc* current_proc(void);
 
 /**
  * @brief Get a process by PID
