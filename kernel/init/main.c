@@ -82,17 +82,21 @@ _Noreturn void kernel_ap_main(void) {
 
 INIT_TASK_DECLARE(printk_init_task, term_init_task, limine_base_revision_init_task);
 
+static struct vnode* get_console(void) {
+	struct vnode* console;
+	int err = vfs_open(NULL, "/dev/console", 0, &console);
+	if (err)
+		err = vfs_open(NULL, "/dev/null", 0, &console);
+	return (err == 0) ? console : NULL;
+}
+
 /* This function does zero cleanup on failure, since this function failing means a kernel panic */
 static int start_init(struct vnode* vnode) {
 	struct proc* proc = proc_create();
 	if (!proc)
 		return -ENOMEM;
 
-	struct vnode* console;
-	int err = vfs_open(NULL, "/dev/console", 0, &console);
-	if (err)
-		return err;
-	err = fd_init_for_init(proc, console);
+	int err = fd_init_for_init(proc, get_console());
 	if (err)
 		return err;
 
