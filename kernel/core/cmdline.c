@@ -9,16 +9,18 @@
 #include <crater/init.h>
 
 static struct hashtable* cmdline_hashtable = NULL;
+static MUTEX_DEFINE(cmdline_hashtable_mtx);
 
 const char* cmdline_get(const char* arg) {
 	if (!cmdline_hashtable)
 		return NULL;
 
+	mutex_acquire(&cmdline_hashtable_mtx);
 	const char* ret;
 	int err = hashtable_search(cmdline_hashtable, arg, strlen(arg), &ret);
-	if (err)
-		return NULL;
-	return ret;
+	mutex_release(&cmdline_hashtable_mtx);
+
+	return (err == 0) ? ret : NULL;
 }
 
 static void cmdline_init(void) {
@@ -57,7 +59,10 @@ static void cmdline_init(void) {
 		if (!key || !value)
 			break;
 
+		mutex_acquire(&cmdline_hashtable_mtx);
 		err = hashtable_insert(cmdline_hashtable, key, strlen(key), &value);
+		mutex_release(&cmdline_hashtable_mtx);
+
 		if (err)
 			break;
 	}
