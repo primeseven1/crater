@@ -6,6 +6,8 @@
 
 static struct slab_cache* process_cache;
 static struct hashtable* process_table;
+static MUTEX_DEFINE(process_table_mtx);
+
 static pid_t __atomic pid_counter = atomic_init(1);
 static struct proc kernel_proc = {
 	.pid = 0,
@@ -29,15 +31,19 @@ struct proc* current_proc(void) {
 }
 
 int proc_get(pid_t pid, struct proc** out) {
-	if (pid != 0) {
-		int err = hashtable_search(process_table, &pid, sizeof(pid), out);
-		if (err)
-			return -ESRCH;
-	} else {
+	if (pid == 0) {
 		*out = &kernel_proc;
+		PROC_HOLD(*out);
+		return 0;
 	}
-	PROC_HOLD(*out);
-	return 0;
+
+	mutex_acquire(&process_table_mtx);
+	int err = hashtable_search(process_table, &pid, sizeof(pid), out);
+	if (err == 0)
+		PROC_HOLD(*out);
+	mutex_release(&process_table_mtx);
+
+	return err ? -ESRCH : 0;
 }
 
 struct proc* proc_create(void) {
@@ -73,7 +79,9 @@ struct proc* proc_create(void) {
 	proc->exit_code = 0;
 	atomic_store(&proc->refcnt, 1);
 
+	mutex_acquire(&process_table_mtx);
 	int err = hashtable_insert(process_table, &proc->pid, sizeof(proc->pid), &proc);
+	mutex_release(&process_table_mtx);
 	if (err) {
 		mm_destroy(proc->mm_struct);
 		fd_destroy_table(proc->fd_table);
@@ -83,9 +91,14 @@ struct proc* proc_create(void) {
 	return proc;
 }
 
+/* TODO: Fix a race where proc_get() can get a reference while this is running */
 void proc_inactive(struct proc* proc) {
 	bug(proc == &kernel_proc);
+
+	mutex_acquire(&process_table_mtx);
 	bug(hashtable_remove(process_table, &proc->pid, sizeof(proc->pid)) != 0);
+	mutex_release(&process_table_mtx);
+
 	mm_destroy(proc->mm_struct);
 	fd_destroy_table(proc->fd_table);
 	slab_cache_free(process_cache, proc);
@@ -167,10 +180,11 @@ void proc_thread_detach(struct thread* thread) {
 
 	list_remove(&thread->proc_link);
 	proc->thread_count--;
-	PROC_RELEASE(proc);
-	THREAD_RELEASE(thread);
 
 	spinlock_release_irq_restore(&proc->thread_list_lock, &irq_flags);
+
+	PROC_RELEASE(proc);
+	THREAD_RELEASE(thread);
 }
 
 static void proc_init(void) {
