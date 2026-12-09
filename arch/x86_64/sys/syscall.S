@@ -13,11 +13,15 @@
 syscall_table:
 	.quad syscall_exit /* 0 */
 	.quad syscall_yield /* 1 */
-	.quad syscall_read /* 2 */
-	.quad syscall_readv /* 3 */
-	.quad syscall_write /* 4 */
-	.quad syscall_writev /* 5 */
-	.quad arch_syscall_prctl /* 6 */
+	.quad syscall_invalid /* 2 (openat when it exists) */
+	.quad syscall_invalid /* 3 (close when it exists) */
+	.quad syscall_read /* 4 */
+	.quad syscall_readv /* 5 */
+	.quad syscall_pread /* 6 */
+	.quad syscall_write /* 7 */
+	.quad syscall_writev /* 8 */
+	.quad syscall_pwrite /* 9 */
+	.quad arch_syscall_prctl /* 10 */
 syscall_table_end:
 .equ syscall_count, (syscall_table_end - syscall_table) / 8
 
