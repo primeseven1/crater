@@ -10,8 +10,8 @@ struct proc; /* Avoid a recursive include */
 struct file {
 	struct vnode* vnode;
 	off_t offset;
-	int flags; /* FILE_* flags */
-	mutex_t offset_flags_mtx;
+	int __atomic flags; /* FILE_* flags */
+	mutex_t offset_mtx;
 	long __atomic refcnt;
 };
 
@@ -147,4 +147,15 @@ static inline int file_flags_to_vfs_flags(int file_flags) {
 	if (file_flags & (FILE_DIRECT | FILE_SYNC | FILE_DSYNC))
 		vfs_flags |= VFS_FLAG_NOCACHE;
 	return vfs_flags;
+}
+
+static inline bool file_seekable(const struct file* file) {
+	switch (file->vnode->type) {
+	case VTYPE_REGULAR:
+	case VTYPE_DIR:
+	case VTYPE_BLKDEV:
+		return true;
+	default:
+		return false;
+	}
 }

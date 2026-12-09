@@ -7,7 +7,7 @@ static struct slab_cache* file_cache = NULL;
 
 static void destroy_file(struct file* file) {
 	if (file->vnode) {
-		vfs_close(file->vnode, file_flags_to_vfs_flags(file->flags));
+		vfs_close(file->vnode, file_flags_to_vfs_flags(atomic_load(&file->flags)));
 		VOP_RELEASE(file->vnode);
 	}
 
@@ -40,8 +40,8 @@ static struct file* alloc_file(void) {
 	if (ret) {
 		ret->vnode = NULL;
 		ret->offset = 0;
-		ret->flags = 0;
-		mutex_init(&ret->offset_flags_mtx);
+		atomic_store(&ret->flags, 0);
+		mutex_init(&ret->offset_mtx);
 		atomic_store(&ret->refcnt, 1);
 	}
 	return ret;
@@ -125,7 +125,7 @@ static int __fd_new(struct proc* proc, struct vnode* vnode, int file_flags, int 
 		return -ENOMEM;
 
 	file->vnode = vnode;
-	file->flags = file_flags;
+	atomic_store(&file->flags, file_flags);
 
 	int err = 0;
 	mutex_acquire(&proc->fd_mtx);
