@@ -143,10 +143,10 @@ struct vnode {
 	mutex_t mtx;
 };
 
-#define __VOP(op, vp, ...) \
+#define __VOP(op, nopret, vp, ...) \
 	({ \
 		struct vnode* const ____vp = (vp); \
-		____vp->ops->op ? ____vp->ops->op(____vp, ##__VA_ARGS__) : -EOPNOTSUPP; \
+		____vp->ops->op ? ____vp->ops->op(____vp, ##__VA_ARGS__) : (nopret); \
 	})
 
 #define VOP_INIT(vp, t, o, f, m) \
@@ -159,45 +159,44 @@ struct vnode {
 		atomic_store_explicit(&(vp)->refcnt, 1, memory_order_relaxed); \
 		mutex_init(&(vp)->mtx); \
 	} while (0)
+#define VOP_HOLD(vp) \
+	do { \
+		struct vnode* ____vp = (vp); \
+		atomic_add_fetch(&____vp->refcnt, 1); \
+	} while (0)
+#define VOP_RELEASE(vp) \
+	do { \
+		struct vnode* ____vp = (vp); \
+		if (atomic_sub_fetch(&____vp->refcnt, 1) == 0) \
+			____vp->ops->inactive(____vp); \
+	} while (0)
 
-#define VOP_CREATE(dvp, name, vap, out, cr) __VOP(create, dvp, name, vap, out, cr)
-#define VOP_MKDIR(dvp, name, vap, out, cr) __VOP(mkdir, dvp, name, vap, out, cr)
-#define VOP_MKNOD(dvp, name, vap, out, cr) __VOP(mknod, dvp, name, vap, out, cr)
-#define VOP_RMDIR(dvp, vp, name, cr) __VOP(rmdir, dvp, vp, name, cr)
+#define VOP_CREATE(dvp, name, vap, out, cr) __VOP(create, -EINVAL, dvp, name, vap, out, cr)
+#define VOP_MKDIR(dvp, name, vap, out, cr) __VOP(mkdir, -EINVAL, dvp, name, vap, out, cr)
+#define VOP_MKNOD(dvp, name, vap, out, cr) __VOP(mknod, -EINVAL, dvp, name, vap, out, cr)
+#define VOP_RMDIR(dvp, vp, name, cr) __VOP(rmdir, -EINVAL, dvp, vp, name, cr)
 #define VOP_OPEN(vpp, flags, cr) \
 	({ \
 		struct vnode** const ____vpp = (vpp); \
-		(*____vpp)->ops->open ? (*____vpp)->ops->open(____vpp, flags, cr) : -EOPNOTSUPP; \
+		(*____vpp)->ops->open ? (*____vpp)->ops->open(____vpp, flags, cr) : 0; \
 	})
-#define VOP_CLOSE(vp, flags, cr) __VOP(close, vp, flags, cr)
-#define VOP_READ(vp, uio, flags, cr) __VOP(read, vp, uio, flags, cr)
-#define VOP_WRITE(vp, uio, flags, cr) __VOP(write, vp, uio, flags, cr)
-#define VOP_RESIZE(vp, size, cr) __VOP(resize, vp, size, cr)
-#define VOP_LOOKUP(ref, name, out, cr) __VOP(lookup, ref, name, out, cr)
-#define VOP_SYNC(vp) __VOP(sync, vp)
-#define VOP_GETATTR(vp, vap, cr) __VOP(getattr, vp, vap, cr)
-#define VOP_SETATTR(vp, vap, flags, cr) __VOP(setattr, vp, vap, flags, cr)
-#define VOP_LINK(dvp, svp, name, cr) __VOP(link, dvp, svp, name, cr)
-#define VOP_SYMLINK(dvp, name, target, attr, cr) __VOP(symlink, dvp, name, target, attr, cr)
-#define VOP_UNLINK(dvp, child, name, cr) __VOP(unlink, dvp, child, name, cr)
-#define VOP_READLINK(vp, out, cr) __VOP(readlink, vp, out, cr)
+#define VOP_CLOSE(vp, flags, cr) __VOP(close, 0, vp, flags, cr)
+#define VOP_READ(vp, uio, flags, cr) __VOP(read, -EINVAL, vp, uio, flags, cr)
+#define VOP_WRITE(vp, uio, flags, cr) __VOP(write, -EINVAL, vp, uio, flags, cr)
+#define VOP_RESIZE(vp, size, cr) __VOP(resize, -EINVAL, vp, size, cr)
+#define VOP_LOOKUP(ref, name, out, cr) __VOP(lookup, -EINVAL, ref, name, out, cr)
+#define VOP_SYNC(vp) __VOP(sync, 0, vp)
+#define VOP_GETATTR(vp, vap, cr) __VOP(getattr, -EINVAL, vp, vap, cr)
+#define VOP_SETATTR(vp, vap, flags, cr) __VOP(setattr, -EINVAL, vp, vap, flags, cr)
+#define VOP_LINK(dvp, svp, name, cr) __VOP(link, -EINVAL, dvp, svp, name, cr)
+#define VOP_SYMLINK(dvp, name, target, attr, cr) __VOP(symlink, -EINVAL, dvp, name, target, attr, cr)
+#define VOP_UNLINK(dvp, child, name, cr) __VOP(unlink, -EINVAL, dvp, child, name, cr)
+#define VOP_READLINK(vp, out, cr) __VOP(readlink, -EINVAL, vp, out, cr)
 #define VOP_FREELINK(vp, str) (vp)->ops->freelink(str)
-#define VOP_GETDENTS(vp, buf, count, off, rc) __VOP(getdents, vp, buf, count, off, rc)
-#define VOP_IOCTL(vp, req, arg, cr) \
-	({ \
-		struct vnode* const ____vp = (vp); \
-		____vp->ops->ioctl ? ____vp->ops->ioctl(____vp, req, arg, cr) : -ENOTTY; \
-	})
-#define VOP_POLL(vp, pt) \
-	({ \
-		struct vnode* const ____vp = (vp); \
-		____vp->ops->poll ? ____vp->ops->poll(____vp, pt) : POLL_EVENTS_DEFAULT; \
-	})
-#define VOP_ISATTY(vp) \
-	({ \
-		struct vnode* const ____vp = (vp); \
-		____vp->ops->isatty ? ____vp->ops->isatty(____vp) : -ENOTTY; \
-	})
+#define VOP_GETDENTS(vp, buf, count, off, rc) __VOP(getdents, -EINVAL, vp, buf, count, off, rc)
+#define VOP_IOCTL(vp, req, arg, cr) __VOP(ioctl, -ENOTTY, vp, req, arg, cr)
+#define VOP_POLL(vp, pt) __VOP(poll, POLL_EVENTS_DEFAULT, vp, pt)
+#define VOP_ISATTY(vp) __VOP(isatty, -ENOTTY, vp)
 #define VOP_LOCK(vp) \
 	({ \
 		struct vnode* const ____vp = (vp); \
@@ -208,17 +207,6 @@ struct vnode {
 		struct vnode* const ____vp = (vp); \
 		____vp->ops->unlock ? ____vp->ops->unlock(____vp) : (mutex_release(&(____vp)->mtx), 0); \
 	})
-#define VOP_HOLD(v) \
-	do { \
-		static_assert(__builtin_types_compatible_p(typeof(v), struct vnode*), "__builtin_types_compatible_p(v, struct vnode*)"); \
-		atomic_add_fetch_explicit(&(v)->refcnt, 1, memory_order_relaxed); \
-	} while (0)
-#define VOP_RELEASE(v) \
-	do { \
-		static_assert(__builtin_types_compatible_p(typeof(v), struct vnode*), "__builtin_types_compatible_p(v, struct vnode*)"); \
-		if (atomic_sub_fetch_explicit(&(v)->refcnt, 1, memory_order_acq_rel) == 0) \
-			(v)->ops->inactive(v); \
-	} while (0)
 
 /**
  * @brief Register a file system type
