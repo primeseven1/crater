@@ -23,6 +23,10 @@ int uio_init(struct uio* uio, const struct iovec* iov, size_t iov_count, off_t o
 		}
 	}
 
+	off_t tmp;
+	if (__builtin_add_overflow(offset, total, &tmp))
+		return -EINVAL;
+
 	*uio = (struct uio){ .iov = iov, .iov_count = iov_count, .iov_offset = 0, .offset = offset, .resid = total, .seg = seg, .rw = rw };
 	return 0;
 }
