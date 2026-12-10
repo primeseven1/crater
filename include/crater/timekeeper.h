@@ -25,6 +25,7 @@ struct timekeeper {
 };
 
 struct timespec time_fromboot(void);
+struct timespec time_realtime(void);
 
 void udelay(time_t us);
 

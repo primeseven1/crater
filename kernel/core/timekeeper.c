@@ -5,24 +5,27 @@
 #include <crater/panic.h>
 #include <crater/printk.h>
 #include <crater/irq.h>
+#include <crater/limine.h>
 
 #include <arch/processor.h>
-
-static inline time_t scale_ticks_to_ns(time_t ticks, unsigned long long freq) {
-	return (ticks / freq) * 1000000000ull + (ticks % freq) * 1000000000ull / freq;
-}
 
 struct timespec time_fromboot(void) {
 	unsigned long irq_flags = local_irq_save();
 	struct timekeeper_source* source = current_cpu()->timekeeper;
-	struct timespec ts = { .tv_sec = 0, .tv_nsec = 0 };
-	time_t ticks = source ? source->ticks() : 0;
 	local_irq_restore(irq_flags);
+	if (unlikely(!source))
+		return (struct timespec){ .tv_sec = 0, .tv_nsec = 0 };
 
-	time_t nsec = ticks ? scale_ticks_to_ns(ticks, source->fb_freq) : 0;
-	ts.tv_sec = nsec / 1000000000ull;
-	ts.tv_nsec = nsec % 1000000000ull;
-	return ts;
+	time_t ticks = source->ticks();
+	time_t nsec = (ticks / source->fb_freq) * 1000000000ull + (ticks % source->fb_freq) * 1000000000ull / source->fb_freq;
+	return (struct timespec){ .tv_sec = nsec / 1000000000ull, .tv_nsec = nsec % 1000000000ull };
+}
+
+static __atomic time_t realtime_offset_ns = 0;
+
+struct timespec time_realtime(void) {
+	const struct timespec realtime_offset = timespec_from_ns(atomic_load(&realtime_offset_ns));
+	return timespec_add(time_fromboot(), realtime_offset);
 }
 
 void udelay(time_t usec) {
@@ -123,5 +126,23 @@ static void timekeeper_ap_init(void) {
 			keeper->name, cpu->timekeeper->fb_freq / 1000000, cpu->runqueue.sched_id);
 }
 
+static volatile struct limine_date_at_boot_request __limine_request date_at_boot_request = {
+	.request.id = LIMINE_DATE_AT_BOOT_REQUEST,
+	.request.revision = 0,
+	.response = NULL
+};
+
+static void timekeeper_realtime_init(void) {
+	struct limine_date_at_boot_response* response = date_at_boot_request.response;
+	if (!response) {
+		printk(PRINTK_WARN "timekeeper: Bootloader did not give the boot date, the real time clock starts at 1970\n");
+		return;
+	}
+
+	struct timespec ts = { .tv_sec = response->timestamp, .tv_nsec = 0 };
+	atomic_store(&realtime_offset_ns, timespec_ns(ts));
+}
+
 INIT_TASK_DEFINE(timekeeper_init_task, INIT_TASK_SCOPE_BSP, timekeeper_init);
 INIT_TASK_DEFINE(timekeeper_ap_init_task, INIT_TASK_SCOPE_AP, timekeeper_ap_init, &timekeeper_init_task);
+INIT_TASK_DEFINE(timekeeper_realtime_init_task, INIT_TASK_SCOPE_BSP, timekeeper_realtime_init, &timekeeper_init_task);
