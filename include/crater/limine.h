@@ -38,6 +38,8 @@
 	{ LIMINE_COMMON_MAGIC1, LIMINE_COMMON_MAGIC2, 0xc5e77b6b397e7b43, 0x27637845accdcf3c }
 #define LIMINE_SMBIOS_REQUEST \
 	{ LIMINE_COMMON_MAGIC1, LIMINE_COMMON_MAGIC2, 0x9e9046f11e095391, 0xaa4a520fefbde5ee }
+#define LIMINE_DATE_AT_BOOT_REQUEST \
+	{ LIMINE_COMMON_MAGIC1, LIMINE_COMMON_MAGIC2, 0x502746e184c088aa, 0xfbc5ec83e6327893 }
 #define LIMINE_EXECUTABLE_ADDRESS_REQUEST \
 	{ LIMINE_COMMON_MAGIC1, LIMINE_COMMON_MAGIC2, 0x71ba76863cc55f63, 0xb2644a48c516a487 }
 
@@ -266,6 +268,16 @@ struct limine_smbios_response {
 struct limine_smbios_request {
 	struct limine_request request;
 	struct limine_smbios_response* response;
+};
+
+struct limine_date_at_boot_response {
+	u64 revision;
+	i64 timestamp;
+};
+
+struct limine_date_at_boot_request {
+	struct limine_request request;
+	struct limine_date_at_boot_response* response;
 };
 
 struct limine_executable_address_response {
