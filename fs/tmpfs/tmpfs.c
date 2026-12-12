@@ -32,12 +32,23 @@ struct tmpfs_mount {
 static const struct vnode_ops tmpfs_node_ops; /* Defined at the end of the file */
 static struct slab_cache* tmpnode_cache;
 
+static void touch(struct tmpfs_node* tnode, int attrs) {
+	const struct timespec now = time_realtime();
+	if (attrs & VATTR_ATIME)
+		tnode->attr.atime = now;
+	if (attrs & VATTR_MTIME)
+		tnode->attr.mtime = now;
+	if (attrs & VATTR_CTIME)
+		tnode->attr.ctime = now;
+}
+
 static struct tmpfs_node* new_node(struct tmpfs_mount* tmount, enum vtype type, int flags, const struct vattr* attr) {
 	struct tmpfs_node* ret = slab_cache_alloc(tmpnode_cache);
 	if (!ret)
 		return NULL;
 
 	const bool is_dev = (type == VTYPE_CHDEV || type == VTYPE_BLKDEV);
+	const struct timespec now = time_realtime();
 	VOP_INIT(&ret->vnode, type, &tmpfs_node_ops, flags, &tmount->mount);
 	ret->attr = (struct vattr){
 		.type = type,
@@ -47,7 +58,7 @@ static struct tmpfs_node* new_node(struct tmpfs_mount* tmount, enum vtype type, 
 		.inode = atomic_fetch_add(&tmount->next_ino, 1),
 		.nlinks = 0,
 		.size = 0, .fsblocksize = PAGE_SIZE,
-		.atime = { .tv_sec = 0, .tv_nsec = 0 }, .mtime = { .tv_sec = 0, .tv_nsec = 0 }, .ctime = { .tv_sec = 0, .tv_nsec = 0 },
+		.atime = now, .mtime = now, .ctime = now,
 		.rdevmajor = (is_dev && attr) ? attr->rdevmajor : 0, .rdevminor = (is_dev && attr) ? attr->rdevminor : 0,
 		.devmajor = 0, .devminor = 0,
 		.blocksused = 0
@@ -140,6 +151,7 @@ static int create_node(struct vnode* dvp, const char* name, enum vtype type, con
 		tnode->attr.nlinks++;
 		tdvp->attr.nlinks++;
 	}
+	touch(tdvp, VATTR_MTIME | VATTR_CTIME);
 
 	if (out) {
 		VOP_HOLD(&tnode->vnode);
@@ -211,6 +223,8 @@ static int tmpfs_rmdir(struct vnode* dvp, struct vnode* vnode, const char* name,
 	if (err == 0) {
 		tnode->attr.nlinks -= 2; /* its entry in dvp, and its own . */
 		tdvp->attr.nlinks--; /* .. */
+		touch(tnode, VATTR_CTIME);
+		touch(tdvp, VATTR_MTIME | VATTR_CTIME);
 		VOP_RELEASE(vnode);
 	}
 	return err;
@@ -277,8 +291,12 @@ static int tmpfs_write(struct vnode* vnode, struct uio* uio, int flags, const st
 	if (__builtin_add_overflow(off, uio->resid, &end) || end > (size_t)SSIZE_MAX)
 		return -EFBIG;
 
+	const size_t resid = uio->resid;
 	int err = pagecache_write(&tnode->un.regular, uio, &tnode->attr.size);
 	tnode->attr.blocksused = tnode->un.regular.nr_pages * (PAGE_SIZE / 512);
+	if (uio->resid != resid)
+		touch(tnode, VATTR_MTIME | VATTR_CTIME);
+
 	return err;
 }
 
@@ -294,9 +312,12 @@ static int tmpfs_resize(struct vnode* vnode, size_t size, const struct cred* cre
 		return -EFBIG;
 
 	struct tmpfs_node* const tnode = container_of(vnode, struct tmpfs_node, vnode);
-	pagecache_truncate(&tnode->un.regular, size);
-	tnode->attr.size = size;
-	tnode->attr.blocksused = tnode->un.regular.nr_pages * (PAGE_SIZE / 512);
+	if (tnode->attr.size != size) {
+		pagecache_truncate(&tnode->un.regular, size);
+		tnode->attr.size = size;
+		tnode->attr.blocksused = tnode->un.regular.nr_pages * (PAGE_SIZE / 512);
+		touch(tnode, VATTR_MTIME | VATTR_CTIME);
+	}
 
 	return 0;
 }
@@ -348,8 +369,11 @@ static int tmpfs_setattr(struct vnode* vnode, const struct vattr* attr, int attr
 		tnode->attr.atime = attr->atime;
 	if (attrs & VATTR_MTIME)
 		tnode->attr.mtime = attr->mtime;
+
 	if (attrs & VATTR_CTIME)
 		tnode->attr.ctime = attr->ctime;
+	else
+		touch(tnode, VATTR_CTIME);
 
 	return 0;
 }
@@ -376,6 +400,8 @@ static int tmpfs_link(struct vnode* dvp, struct vnode* svp, const char* name, co
 	if (err == 0) {
 		VOP_HOLD(svp);
 		tsvp->attr.nlinks++;
+		touch(tsvp, VATTR_CTIME);
+		touch(tdvp, VATTR_MTIME | VATTR_CTIME);
 	}
 
 	return err;
@@ -402,9 +428,12 @@ static int tmpfs_unlink(struct vnode* dvp, struct vnode* child, const char* name
 		return -EISDIR;
 
 	struct tmpfs_node* tchild = container_of(child, struct tmpfs_node, vnode);
-	int err = remove_from_directory(container_of(dvp, struct tmpfs_node, vnode), tchild, name);
+	struct tmpfs_node* tdvp = container_of(dvp, struct tmpfs_node, vnode);
+	int err = remove_from_directory(tdvp, tchild, name);
 	if (err == 0) {
 		tchild->attr.nlinks--;
+		touch(tchild, VATTR_CTIME);
+		touch(tdvp, VATTR_MTIME | VATTR_CTIME);
 		VOP_RELEASE(child);
 	}
 
