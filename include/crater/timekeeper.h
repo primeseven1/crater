@@ -24,8 +24,29 @@ struct timekeeper {
 	struct init_task** dependencies;
 };
 
+/**
+ * @brief Get the amount of time that has passed since boot
+ * @return A timespec value representing the time since boot
+ */
 struct timespec time_fromboot(void);
+
+/**
+ * @brief Get the resolution of the timekeeper that keeps track of the time from boot
+ * @return A timespec value
+ */
+struct timespec time_fromboot_resolution(void);
+
+/**
+ * @brief Get the current time
+ * @return A timespec value representing the time since epoch
+ */
 struct timespec time_realtime(void);
+
+/**
+ * @brief Get the resolution of the real time clock
+ * @return A timespec value
+ */
+struct timespec time_realtime_resolution(void);
 
 void udelay(time_t us);
 

@@ -21,11 +21,24 @@ struct timespec time_fromboot(void) {
 	return (struct timespec){ .tv_sec = nsec / 1000000000ull, .tv_nsec = nsec % 1000000000ull };
 }
 
+struct timespec time_fromboot_resolution(void) {
+	unsigned long irq_flags = local_irq_save();
+	struct timekeeper_source* source = current_cpu()->timekeeper;
+	local_irq_restore(irq_flags);
+	const unsigned long long freq = source ? source->fb_freq : 0;
+	time_t ns = (freq >= 1000000000ull || freq == 0) ? 1 : (time_t)((1000000000ull + freq - 1) / freq);
+	return timespec_from_ns(ns);
+}
+
 static __atomic time_t realtime_offset_ns = 0;
 
 struct timespec time_realtime(void) {
 	const struct timespec realtime_offset = timespec_from_ns(atomic_load(&realtime_offset_ns));
 	return timespec_add(time_fromboot(), realtime_offset);
+}
+
+struct timespec time_realtime_resolution(void) {
+	return time_fromboot_resolution();
 }
 
 void udelay(time_t usec) {
