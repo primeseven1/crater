@@ -21,7 +21,10 @@ syscall_table:
 	.quad syscall_write /* 7 */
 	.quad syscall_writev /* 8 */
 	.quad syscall_pwrite /* 9 */
-	.quad arch_syscall_prctl /* 10 */
+	.quad syscall_clock_gettime /* 10 */
+	.quad syscall_clock_settime /* 11 */
+	.quad syscall_clock_getres /* 12 */
+	.quad arch_syscall_prctl /* 13 */
 syscall_table_end:
 .equ syscall_count, (syscall_table_end - syscall_table) / 8
 
