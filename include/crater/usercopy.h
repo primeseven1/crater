@@ -100,3 +100,19 @@ int usercopy_to_user(void __user* dest, const void* src, size_t count);
  * @return -EFAULT on failure, or the length of the string on success
  */
 ssize_t usercopy_strlen(const char __user* str);
+
+/**
+ * @brief Copy a string from the user
+ *
+ * On error, this function sets the first byte of the destination to zero.
+ *
+ * @param dest The kernel destination buffer
+ * @param src The string from the user
+ * @param dsize The size of the kernel destination buffer
+ *
+ * @retval 0 Successful
+ * @retval -EINVAL dsize is zero
+ * @retval -ENAMETOOLONG The user string is too big to fit in the kernel buffer
+ * @retval -EFAULT The destination is a user address, the source is a kernel address, or an access failed
+ */
+int usercopy_string_from_user(char* dest, const char __user* src, size_t dsize);

@@ -99,3 +99,32 @@ ssize_t usercopy_strlen(const char __user* str) {
 	usercopy_disable();
 	return err ? err : (ssize_t)len;
 }
+
+int usercopy_string_from_user(char* dest, const char __user* src, size_t dsize) {
+	if (dsize == 0)
+		return -EINVAL;
+	if (IS_USER_ADDRESS(dest))
+		return -EFAULT;
+
+	int err;
+	size_t len;
+	usercopy_enable();
+
+	for (len = 0; len < dsize; len++) {
+		if (!IS_USER_ADDRESS(&src[len])) {
+			err = -EFAULT;
+			break;
+		}
+		err = user_read_byte(&src[len], &dest[len]);
+		if (err || dest[len] == '\0')
+			break;
+	}
+
+	usercopy_disable();
+
+	if (err == 0 && len == dsize)
+		err = -ENAMETOOLONG;
+	if (err)
+		dest[0] = '\0';
+	return err;
+}
