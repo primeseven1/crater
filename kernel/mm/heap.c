@@ -21,7 +21,7 @@ struct alloc_info {
 } __attribute__((aligned(HEAP_ALIGN)));
 static_assert((sizeof(struct alloc_info) & (HEAP_ALIGN - 1)) == 0, "struct alloc_info is broken");
 
-#define HEAP_MIN_OBJ_SIZE 32
+#define HEAP_MIN_OBJ_SIZE 64
 #define HEAP_SLAB_CACHE_ARRAY_SIZE 10
 
 static struct slab_cache* dma_caches[HEAP_SLAB_CACHE_ARRAY_SIZE], *dma32_caches[HEAP_SLAB_CACHE_ARRAY_SIZE], *normal_caches[HEAP_SLAB_CACHE_ARRAY_SIZE];
