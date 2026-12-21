@@ -129,5 +129,5 @@ static inline void* kzalloc(size_t size, mm_t mm_flags) {
 
 static inline void* kcalloc(size_t ecount, size_t esize, mm_t mm_flags) {
 	size_t size;
-	return (__builtin_mul_overflow(ecount, esize, &size)) ? NULL : kzalloc(size, mm_flags);
+	return (ckd_mul(&size, ecount, esize)) ? NULL : kzalloc(size, mm_flags);
 }

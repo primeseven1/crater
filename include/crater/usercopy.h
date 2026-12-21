@@ -17,7 +17,7 @@
  */
 static inline bool usercopy_access_ok(const void __user* ptr, size_t size) {
 	uintptr_t end;
-	if (__builtin_add_overflow((uintptr_t)ptr, size ? size - 1 : 0, &end))
+	if (ckd_add(&end, (uintptr_t)ptr, size ? size - 1 : 0))
 		return false;
 	return IS_USER_ADDRESS(ptr) && IS_USER_ADDRESS((const void __user*)end);
 }

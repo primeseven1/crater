@@ -72,7 +72,7 @@ void* kmalloc(size_t size, mm_t mm_flags) {
 	size = ROUND_UP(size, HEAP_ALIGN);
 
 	size_t total_size;
-	if (__builtin_add_overflow(size, sizeof(struct alloc_info) + sizeof(size_t), &total_size))
+	if (ckd_add(&total_size, size, sizeof(struct alloc_info) + sizeof(size_t)))
 		return NULL;
 
 	struct alloc_info* ai = NULL;

@@ -636,7 +636,7 @@ static int get_ticks(struct timespec ts, u32* ticks) {
 	time_t ms = timespec_ms(ts);
 
 	u64 _ticks;
-	if (__builtin_mul_overflow(ms, current_cpu()->arch_specific.lapic_timer.ticks_per_1ms, &_ticks))
+	if (ckd_mul(&_ticks, ms, current_cpu()->arch_specific.lapic_timer.ticks_per_1ms))
 		return -ERANGE;
 	if (_ticks > U32_MAX)
 		return -ERANGE;

@@ -288,7 +288,7 @@ static int tmpfs_write(struct vnode* vnode, struct uio* uio, int flags, const st
 	struct tmpfs_node* tnode = container_of(vnode, struct tmpfs_node, vnode);
 	const size_t off = (size_t)uio->offset;
 	size_t end;
-	if (__builtin_add_overflow(off, uio->resid, &end) || end > (size_t)SSIZE_MAX)
+	if (ckd_add(&end, off, uio->resid) || end > (size_t)SSIZE_MAX)
 		return -EFBIG;
 
 	const size_t resid = uio->resid;

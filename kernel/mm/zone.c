@@ -106,7 +106,7 @@ static void mmap_sanitize(void) {
 		struct limine_mmap_entry entry = unsanitized_mmap.entries[i];
 		physaddr_t base = entry.base;
 		physaddr_t end;
-		if (unlikely(__builtin_add_overflow(entry.base, entry.length, &end) || end >= PHYSADDR_MAX - PAGE_SIZE))
+		if (unlikely(ckd_add(&end, entry.base, entry.length) || end >= PHYSADDR_MAX - PAGE_SIZE))
 			end = ROUND_DOWN(PHYSADDR_MAX, PAGE_SIZE);
 
 		/* Limine guaruntees that usable regions are 4K aligned, but it's done again anyway since it's an easy thing to do */
@@ -222,10 +222,10 @@ static bool mmap_entry_check(const struct limine_mmap_entry* entry, physaddr_t b
 	if (size == 0)
 		return false;
 	physaddr_t base_top;
-	if (__builtin_add_overflow(base, size, &base_top))
+	if (ckd_add(&base_top, base, size))
 		return false;
 	physaddr_t entry_top;
-	if (unlikely(__builtin_add_overflow(entry->base, entry->length, &entry_top)))
+	if (unlikely(ckd_add(&entry_top, entry->base, entry->length)))
 		return false;
 
 	return (base >= entry->base && base_top <= entry_top);

@@ -488,7 +488,7 @@ int vsnprintf(char* dest, size_t dsize, const char* fmt, va_list va) {
 		long long add = do_output(&spec, &dest, &dsize, &arg);
 		if (add < 0)
 			goto fail;
-		if (__builtin_add_overflow(char_count, add, &char_count))
+		if (ckd_add(&char_count, char_count, add))
 			goto fail;
 	}
 

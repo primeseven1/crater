@@ -10,6 +10,10 @@
 #define container_of(ptr, type, member) ((type*)((char*)(ptr) - offsetof(type, member)))
 #define sizeof_field(type, member) sizeof(((type*)0)->member)
 
+#define ckd_add(r, a, b) __builtin_add_overflow(a, b, r)
+#define ckd_sub(r, a, b) __builtin_sub_overflow(a, b, r)
+#define ckd_mul(r, a, b) __builtin_mul_overflow(a, b, r)
+
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 #define ROUND_DOWN(v, n) ((v) - ((v) % (n)))
 #define ROUND_UP(v, n) ROUND_DOWN((v) + (n) - 1, n)

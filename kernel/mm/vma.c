@@ -308,7 +308,7 @@ int vma_map(struct mm* mm, uintptr_t hint, size_t size, pgprot_t prot, int vmm_f
 		address = hint;
 		if (address % page_size)
 			return -EINVAL;
-		if (__builtin_add_overflow(hint, size, &hint_end))
+		if (ckd_add(&hint_end, hint, size))
 			return -ERANGE;
 
 		int err = vma_check_range(mm, address, hint_end, &info);
@@ -323,7 +323,7 @@ int vma_map(struct mm* mm, uintptr_t hint, size_t size, pgprot_t prot, int vmm_f
 		/* Check if the hint is usable */
 		if (hint) {
 			hint = ROUND_DOWN(hint, page_size);
-			if (__builtin_add_overflow(hint, size, &hint_end))
+			if (ckd_add(&hint_end, hint, size))
 				hint = 0;
 			else if (hint < mm->mmap.start || hint_end >= mm->mmap.end)
 				hint = 0;
@@ -377,7 +377,7 @@ int vma_update(struct mm* mm, uintptr_t address, size_t size, pgprot_t prot, int
 	if (!align_size_up(size, PAGE_SIZE, &size))
 		return -ERANGE;
 	uintptr_t end;
-	if (__builtin_add_overflow(address, size, &end))
+	if (ckd_add(&end, address, size))
 		return -ERANGE;
 
 	/* Make sure the whole range can be changed */
@@ -413,7 +413,7 @@ int vma_unmap(struct mm* mm, uintptr_t address, size_t size, int vmm_flags) {
 	if (!align_size_up(size, PAGE_SIZE, &size))
 		return -ERANGE;
 	uintptr_t end;
-	if (__builtin_add_overflow(address, size, &end))
+	if (ckd_add(&end, address, size))
 		return -ERANGE;
 
 	/* Unlike vma_update(), this function does not care about holes */

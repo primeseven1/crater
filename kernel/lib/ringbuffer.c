@@ -96,7 +96,7 @@ size_t ringbuffer_write_all(struct ringbuffer* rb, const void* src, size_t count
 
 int element_ringbuffer_init(struct element_ringbuffer* erb, size_t ecount, size_t esize) {
 	size_t rb_size;
-	if (__builtin_mul_overflow(ecount, esize, &rb_size))
+	if (ckd_mul(&rb_size, ecount, esize))
 		return -ERANGE;
 	int err = ringbuffer_init(&erb->rb, rb_size);
 	if (err == 0)

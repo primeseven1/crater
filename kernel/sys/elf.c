@@ -143,7 +143,7 @@ int elf_load(struct vnode* vnode, struct elf64_auxv_list* auxv_list) {
 		return -ENOEXEC;
 
 	size_t phtable_size;
-	if (__builtin_mul_overflow(ehdr.e_phentsize, ehdr.e_phnum, &phtable_size))
+	if (ckd_mul(&phtable_size, ehdr.e_phentsize, ehdr.e_phnum))
 		return -ERANGE;
 	struct elf64_phdr* phdr_table = vmalloc(phtable_size);
 	if (!phdr_table)

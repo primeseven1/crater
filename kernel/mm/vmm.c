@@ -307,7 +307,7 @@ static int __vm_map(struct mm* mm, uintptr_t hint, const struct map_pages_arg* a
 	if (page_size == 0)
 		return -EINVAL;
 	size_t vma_size;
-	if (__builtin_mul_overflow(page_size, arg->page_count, &vma_size))
+	if (ckd_mul(&vma_size, page_size, arg->page_count))
 		return -ERANGE;
 
 	struct tlb_batch tlb_batch;
@@ -353,7 +353,7 @@ out:
 
 static int __vm_protect(struct mm* mm, uintptr_t address, size_t size, pgprot_t prot, int vmm_flags) {
 	uintptr_t end;
-	if (__builtin_add_overflow(address, size, &end))
+	if (ckd_add(&end, address, size))
 		return -ERANGE;
 
 	mutex_acquire(&mm->mutex);
