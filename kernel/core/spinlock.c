@@ -54,20 +54,20 @@ bool spinlock_try_acquire_preempt_disable(spinlock_t* lock) {
 	return false;
 }
 
-void spinlock_acquire_softirq_disable(spinlock_t* lock) {
-	local_softirq_disable();
+void spinlock_acquire_bh_disable(spinlock_t* lock) {
+	local_bh_disable();
 	spinlock_acquire_preempt_disable(lock);
 }
 
-void spinlock_release_softirq_enable(spinlock_t* lock) {
+void spinlock_release_bh_enable(spinlock_t* lock) {
 	spinlock_release_preempt_enable(lock);
-	local_softirq_enable();
+	local_bh_enable();
 }
 
-bool spinlock_try_acquire_softirq_disable(spinlock_t* lock) {
-	local_softirq_disable();
+bool spinlock_try_acquire_bh_disable(spinlock_t* lock) {
+	local_bh_disable();
 	if (spinlock_try_acquire_preempt_disable(lock))
 		return true;
-	local_softirq_enable();
+	local_bh_enable();
 	return false;
 }

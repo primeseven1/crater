@@ -20,7 +20,7 @@ void softirq_raise(enum softirq softirq) {
 		return;
 
 	unsigned long irq_flags = local_irq_save();
-	current_cpu()->softirq_mask |= (1u << softirq);
+	current_cpu()->softirq.mask |= (1u << softirq);
 	local_irq_restore(irq_flags);
 }
 
@@ -31,15 +31,15 @@ static int softirqd(void* arg) {
 		if (reschedule)
 			schedule();
 
-		int err = semaphore_wait(&cpu->softirqd_sem, 0);
+		int err = semaphore_wait(&cpu->softirq.sem, 0);
 		if (unlikely(err))
 			continue;
 
 		preempt_offset(PREEMPT_SOFTIRQ_OFFSET);
 
-		if (cpu->softirq_mask && cpu->softirq_count == 0) {
-			unsigned long pending = cpu->softirq_mask;
-			cpu->softirq_mask = 0;
+		if (cpu->softirq.mask && cpu->softirq.count == 0) {
+			unsigned long pending = cpu->softirq.mask;
+			cpu->softirq.mask = 0;
 			for (enum softirq i = 0; i < SOFTIRQ_COUNT; i++) {
 				if (pending & (1 << i)) {
 					softirqhandler_t action = atomic_load(&softirq_arr[i]);
@@ -47,8 +47,8 @@ static int softirqd(void* arg) {
 						action();
 				}
 			}
-			if (cpu->softirq_mask) {
-				semaphore_signal(&cpu->softirqd_sem);
+			if (cpu->softirq.mask) {
+				semaphore_signal(&cpu->softirq.sem);
 				reschedule = false;
 			}
 		} else {
@@ -62,19 +62,19 @@ static int softirqd(void* arg) {
 }
 
 void softirq_execute(void) {
-	if (in_softirq() || current_cpu()->softirq_count)
+	if (in_softirq() || current_cpu()->softirq.count)
 		return;
 
 	int reent_count = 10;
 	struct cpu* cpu = current_cpu();
-	const struct timespec end_time = timespec_add(time_fromboot(), timespec_from_us(2000));
+	const struct timespec end_time = timespec_add(time_fromboot(), timespec_from_ms(2));
 
 	preempt_offset(PREEMPT_SOFTIRQ_OFFSET);
 	local_irq_enable();
 
-	while (cpu->softirq_mask) {
-		unsigned long pending = cpu->softirq_mask;
-		cpu->softirq_mask = 0;
+	while (cpu->softirq.mask) {
+		unsigned long pending = cpu->softirq.mask;
+		cpu->softirq.mask = 0;
 		for (enum softirq i = 0; i < SOFTIRQ_COUNT; i++) {
 			if (pending & (1 << i)) {
 				softirqhandler_t action = atomic_load(&softirq_arr[i]);
@@ -90,30 +90,32 @@ void softirq_execute(void) {
 
 	local_irq_disable();
 	preempt_offset(-PREEMPT_SOFTIRQ_OFFSET);
-	if (cpu->softirq_mask)
-		semaphore_signal(&cpu->softirqd_sem);
+	if (cpu->softirq.mask)
+		semaphore_signal(&cpu->softirq.sem);
 }
 
-void local_softirq_enable(void) {
+void local_bh_enable(void) {
 	compiler_barrier();
 	unsigned long flags = local_irq_save();
-	bug(current_cpu()->softirq_count-- == 0);
+	bug(current_cpu()->softirq.count-- == 0);
+	preempt_enable();
 	local_irq_restore(flags);
 }
 
-void local_softirq_disable(void) {
+void local_bh_disable(void) {
 	unsigned long flags = local_irq_save();
-	current_cpu()->softirq_count++;
+	preempt_disable();
+	current_cpu()->softirq.count++;
 	local_irq_restore(flags);
 	compiler_barrier();
 }
 
 static void softirq_init(void) {
 	struct cpu* cpu = current_cpu();
-	cpu->softirq_mask = 0;
-	cpu->softirq_count = 0;
+	cpu->softirq.mask = 0;
+	cpu->softirq.count = 0;
 
-	semaphore_init(&cpu->softirqd_sem, 0);
+	semaphore_init(&cpu->softirq.sem, 0);
 	struct thread* d = kthread_create(TOPOLOGY_CURRENT_CPU | TOPOLOGY_NO_MIGRATE, softirqd, cpu, "softirqd/%u", cpu->runqueue.sched_id);
 	if (!d)
 		out_of_memory();

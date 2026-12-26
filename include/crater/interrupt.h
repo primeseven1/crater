@@ -107,11 +107,11 @@ void softirq_raise(enum softirq softirq);
 void softirq_execute(void);
 
 /**
- * @brief Enable softirqs on the current CPU
+ * @brief Enable bottom half handlers on the current CPU
  */
-void local_softirq_enable(void);
+void local_bh_enable(void);
 
 /**
- * @brief Disable softirqs on the current CPU
+ * @brief Disable bottom half handlers on the current CPU
  */
-void local_softirq_disable(void);
+void local_bh_disable(void);

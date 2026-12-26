@@ -87,16 +87,16 @@ bool spinlock_try_acquire_preempt_disable(spinlock_t* lock);
  *
  * @param lock The lock to acquire
  */
-void spinlock_acquire_softirq_disable(spinlock_t* lock);
+void spinlock_acquire_bh_disable(spinlock_t* lock);
 
 /**
  * @brief Release a spinlock and re-enable softirq's
  *
  * This function re-enables preemption.
  *
- * @param lock The lock to acquire
+ * @param lock The lock to release
  */
-void spinlock_release_softirq_enable(spinlock_t* lock);
+void spinlock_release_bh_enable(spinlock_t* lock);
 
 /**
  * @brief Try to acquire a spinlock without spinning, also disabling softirq's
@@ -106,4 +106,4 @@ void spinlock_release_softirq_enable(spinlock_t* lock);
  * @param lock The lock to acquire
  * @return true if the lock is acquired, otherwise false
  */
-bool spinlock_try_acquire_softirq_disable(spinlock_t* lock);
+bool spinlock_try_acquire_bh_disable(spinlock_t* lock);
