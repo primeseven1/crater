@@ -1,6 +1,8 @@
 #pragma once
 
 #include <crater/limine.h>
+#include <crater/timer.h>
+
 #include <x86_64/asm/segment.h>
 #include <x86_64/asm/offsets.h>
 
@@ -12,8 +14,9 @@ struct arch_cpu {
 	struct arch_x86_64_gdt gdt;
 	struct arch_x86_64_tss tss;
 	struct {
-		void* handle;
-		u32 ticks_per_1ms;
+		u64 ticks_per_sec;
+		u64 max_ns;
+		struct timer_device dev;
 	} lapic_timer;
 };
 static_assert(offsetof(struct arch_cpu, __current_thread) == ARCH_X86_64_PERCPU_CURRENT_THREAD_OFFSET);

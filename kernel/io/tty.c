@@ -367,8 +367,8 @@ static bool tty_can_read_unlocked(struct tty* tty) {
 
 static int tty_wait_until_readable(struct tty* tty, time_t us) {
 	if (us < 0)
-		return waitq_wait_event(&tty->read_wq, tty_can_read_unlocked(tty), NULL, NULL, THREAD_STATE_FLAG_INTERRUPTIBLE);
-	return waitq_wait_event_timed(&tty->read_wq, tty_can_read_unlocked(tty), NULL, NULL, us, THREAD_STATE_FLAG_INTERRUPTIBLE);
+		return waitq_wait_event(&tty->read_wq, tty_can_read_unlocked(tty), NULL, NULL, SLEEP_INTERRUPTIBLE);
+	return waitq_wait_event_timed(&tty->read_wq, tty_can_read_unlocked(tty), NULL, NULL, us, SLEEP_INTERRUPTIBLE);
 }
 
 /* Take input out of the buffer. In canonical mode this stops at the end of a line, and line_end is set when it's reached */

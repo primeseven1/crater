@@ -590,24 +590,28 @@ static bool lapic_timer_probe(void) {
 }
 
 static void lapic_timer_handler(struct isr* isr) {
-	current_cpu()->arch_specific.lapic_timer.handle = NULL;
-	do_timer_events(isr->private);
+	(void)isr;
+	timer_device_interrupt(&arch_current_cpu()->lapic_timer.dev);
 }
 
-static int lapic_timer_init(struct timer* self) {
-	(void)self;
-
+static int lapic_timer_init(struct timer_desc* desc) {
 	/* Since this is the go-to interrupt controller on x86, this probably will never happen */
 	if (unlikely(!lapic_address && !atomic_load(&use_x2apic)))
 		return -ENODEV;
 
-	struct isr* isr = alloc_isr();
-	if (!isr)
-		return -ENOMEM;
-	int err = register_isr(isr, lapic_timer_handler, self, ISR_FLAG_TYPE_LIRQ);
-	if (err) {
-		free_isr(isr);
-		return err;
+	static struct isr* isr = NULL;
+	bool was_null = false;
+	if (!isr) {
+		was_null = true;
+		isr = alloc_isr();
+		if (!isr)
+			return -ENOMEM;
+		int err = register_isr(isr, lapic_timer_handler, desc, ISR_FLAG_TYPE_LIRQ);
+		if (err) {
+			free_isr(isr);
+			isr = NULL;
+			return err;
+		}
 	}
 
 	lapic_write(LAPIC_REG_TIMER_DIVIDE, 0x03); /* Set divisor to 16 */
@@ -622,81 +626,67 @@ static int lapic_timer_init(struct timer* self) {
 		u32 ticks = U32_MAX - lapic_read(LAPIC_REG_TIMER_CURRENT);
 		total_ticks += ticks;
 	}
+	lapic_write(LAPIC_REG_TIMER_INITIAL, 0);
 
-	struct cpu* cpu = current_cpu();
-	cpu->arch_specific.lapic_timer.ticks_per_1ms = (total_ticks / sample_count) / sample_time_ms;
-	cpu->arch_specific.lapic_timer.handle = NULL;
+	struct arch_cpu* acpu = arch_current_cpu();
+	u64 tps = (total_ticks * 1000) / (sample_count * sample_time_ms);
+	if (unlikely(tps == 0)) {
+		if (was_null) {
+			unregister_isr(isr);
+			free_isr(isr);
+			isr = NULL;
+		}
+		return -EIO;
+	}
+	acpu->lapic_timer.ticks_per_sec = tps;
+	acpu->lapic_timer.max_ns = (time_t)(((u64)U32_MAX * 1000000000ull) / tps);
+
+	int err = timer_device_register(desc, &acpu->lapic_timer.dev);
+	if (err) {
+		if (was_null) {
+			unregister_isr(isr);
+			free_isr(isr);
+			isr = NULL;
+		}
+		return err;
+	}
 
 	/* Enable timer with the ISR vector */
 	lapic_write(LAPIC_REG_LVT_TIMER, isr->arch_specific.id | LAPIC_LVT_TIMER_ONESHOT);
 	return 0;
 }
 
-static int get_ticks(struct timespec ts, u32* ticks) {
-	time_t ms = timespec_ms(ts);
+static void lapic_timer_program(struct timer_device* dev, i64 ns) {
+	(void)dev;
+	struct arch_cpu* acpu = arch_current_cpu();
 
-	u64 _ticks;
-	if (ckd_mul(&_ticks, ms, current_cpu()->arch_specific.lapic_timer.ticks_per_1ms))
-		return -ERANGE;
-	if (_ticks > U32_MAX)
-		return -ERANGE;
+	/* Longer intervals get clamped, the core reprograms for the rest when it fires early */
+	if (ns < 0)
+		ns = 0;
+	else if ((u64)ns > acpu->lapic_timer.max_ns)
+		ns = acpu->lapic_timer.max_ns;
 
-	if (_ticks == 0)
-		*ticks = 1;
-	else
-		*ticks = _ticks;
-	return 0;
+	/* Round up, so the interrupt never comes before the deadline. Can't overflow, ns <= max_ns */
+	u64 ticks = ((u64)ns * acpu->lapic_timer.ticks_per_sec + 999999999ull) / 1000000000ull;
+	if (ticks == 0)
+		ticks = 1;
+	else if (ticks > U32_MAX)
+		ticks = U32_MAX;
+
+	/* Writing the initial count restarts the countdown, replacing whatever was programmed */
+	lapic_write(LAPIC_REG_TIMER_INITIAL, (u32)ticks);
 }
 
-static inline void arm(void* handle, u32 ticks) {
-	current_cpu()->arch_specific.lapic_timer.handle = handle;
-	lapic_write(LAPIC_REG_TIMER_INITIAL, ticks);
-}
-
-static int lapic_timer_arm(struct timer* self, struct timespec fromnow, void* handle) {
-	(void)self;
-	struct arch_cpu* acpu = &current_cpu()->arch_specific;
-
-	u32 ticks;
-	int err = get_ticks(fromnow, &ticks);
-	if (err)
-		return err;
-
-	if (acpu->lapic_timer.handle == handle)
-		return 0;
-	else if (acpu->lapic_timer.handle)
-		return -EBUSY;
-	arm(handle, ticks);
-	return 0;
-}
-
-static int lapic_timer_rearm(struct timer* self, struct timespec fromnow, void* handle) {
-	(void)self;
-
-	u32 ticks;
-	int err = get_ticks(fromnow, &ticks);
-	if (err)
-		return err;
-
-	arm(handle, ticks);
-	return 0;
-}
-
-static void lapic_timer_cancel(struct timer* self, void* handle) {
-	(void)self;
-	struct arch_cpu* acpu = &current_cpu()->arch_specific;
-	if (acpu->lapic_timer.handle == handle) {
-		acpu->lapic_timer.handle = NULL;
-		lapic_write(LAPIC_REG_TIMER_INITIAL, 0);
-	}
+static void lapic_timer_stop(struct timer_device* dev) {
+	(void)dev;
+	lapic_write(LAPIC_REG_TIMER_INITIAL, 0);
 }
 
 static const struct timer_ops lapic_timer_ops = {
 	.probe = lapic_timer_probe,
 	.init = lapic_timer_init,
-	.arm = lapic_timer_arm,
-	.rearm = lapic_timer_rearm,
-	.cancel = lapic_timer_cancel
+	.program = lapic_timer_program,
+	.stop = lapic_timer_stop
 };
 
 /*
@@ -708,11 +698,13 @@ static INIT_TASK_ARRAY_DEFINE(lapic_timer_depends,
 		&irq_init_task, &timekeeper_init_task, &heap_init_task,
 		&irq_ap_init_task, &timekeeper_ap_init_task);
 
-static struct timer __timer lapic_timer = {
+static struct timer_desc __timer lapic_timer = {
 	.name = "lapic",
 	.flags = TIMER_FLAG_PERCPU,
 	.ops = &lapic_timer_ops,
-	.probe_dependencies = NULL,
+	.probe_dependencies = NULL, /* cpuid is used to detect the lapic timer */
 	.init_dependencies = lapic_timer_depends,
-	.cpus_initialized = atomic_init(0)
+	.global_device = NULL,
+	.cpus_initialized = atomic_init(0),
+	.link = LIST_NODE_INITIALIZER
 };

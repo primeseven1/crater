@@ -1,6 +1,7 @@
 #include <crater/slab.h>
 #include <crater/panic.h>
 #include <crater/sched_types.h>
+#include <crater/sched.h>
 #include <crater/percpu.h>
 #include <crater/vmm.h>
 #include <crater/irq.h>
@@ -51,32 +52,10 @@ struct thread* alloc_thread(void) {
 	struct thread* ret = ops->alloc();
 	if (unlikely(!ret))
 		return NULL;
-	int err = arch_context_init(&ret->context);
-	if (unlikely(err)) {
+	if (unlikely(sched_prepare_thread(ret) != 0)) {
 		ops->free(ret);
 		return NULL;
 	}
-
-	ret->kernel_stack_top = NULL;
-	atomic_store(&ret->topology.cpu, NULL);
-	atomic_store(&ret->topology.migratable, false);
-	atomic_store(&ret->topology.on_cpu, false);
-	cpumask_memset(&ret->topology.cpumask, 0);
-	atomic_store(&ret->proc, NULL);
-	ret->mm_struct = NULL;
-	ret->in_usercopy = 0;
-	ret->preempt_count = 0;
-	atomic_store(&ret->prio, 0);
-	atomic_store(&ret->state, THREAD_NEW);
-	atomic_store(&ret->state_flags, 0);
-	atomic_store(&ret->wakeup_errno, 0);
-	atomic_store(&ret->should_exit, false);
-	atomic_store(&ret->sleep_gen, 0);
-	list_node_init(&ret->proc_link);
-	list_node_init(&ret->block_link);
-	ret->detach_time = (struct timespec){ .tv_sec = 0, .tv_nsec = 0 };
-	ret->reap_warn_deadline = 0;
-	atomic_store(&ret->refcnt, 1);
 
 	return ret;
 }

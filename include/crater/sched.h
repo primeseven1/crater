@@ -130,7 +130,7 @@ void sched_wakeup(struct thread* thread, int wakeup_errno);
  * @param flags The sleep state flags
  *
  * @retval -EINVAL us is zero, but the state is THREAD_SLEEPING
- * @retval -ENOMEM Failed to allocate a timer event for the sleep
+ * @retval -EBUSY Already prepared for a sleep
  * @retval 0 Successful
  */
 int sched_prepare_sleep(time_t us, int flags);
@@ -139,6 +139,14 @@ int sched_prepare_sleep(time_t us, int flags);
  * @brief Exit the current thread
  */
 _Noreturn void sched_thread_exit(void);
+
+/**
+ * @brief Prepare a newly created thread
+ * @param thread The thread
+ * @retval 0 Successful
+ * @return -errno on failure
+ */
+int sched_prepare_thread(struct thread* thread);
 
 /**
  * @brief Switch to another thread
@@ -155,7 +163,7 @@ void schedule_preempt_irq(void);
 int schedule(void);
 
 /**
- * @brief Yeild the CPU
+ * @brief Yield the CPU
  *
  * Do NOT use this for sleeps, use schedule() instead.
  *

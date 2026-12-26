@@ -4,7 +4,6 @@
 #include <crater/timekeeper.h>
 
 #define REAPER_POLL_US (100u * 1000) /* 100 milliseconds */
-#define REAPER_WARN_US (20ull * 1000 * 1000) /* 20 seconds */
 
 /* Detaches a thread from the runqueue and process. If the refcount is more than zero, it hands it off to reaper1 */
 static int reaper0(void* arg) {
@@ -18,13 +17,13 @@ static int reaper0(void* arg) {
 
 		struct thread* zombie = NULL;
 		if (likely(!list_empty(&rq->zombie_list))) {
-			zombie = list_first_entry(&rq->zombie_list, struct thread, block_link);
-			list_remove(&zombie->block_link);
+			zombie = list_first_entry(&rq->zombie_list, struct thread, zombie_link);
+			list_remove(&zombie->zombie_link);
 			sched_thread_detach(zombie);
 			if (atomic_load(&zombie->refcnt) != 0) {
 				zombie->detach_time = time_fromboot();
-				zombie->reap_warn_deadline = REAPER_WARN_US;
-				list_add_tail(&rq->detached_list, &zombie->block_link);
+				zombie->reap_warn_deadline = timespec_add(zombie->detach_time, timespec_from_ms(20000));
+				list_add_tail(&rq->detached_list, &zombie->zombie_link);
 				semaphore_signal(&rq->__reaper1_sem);
 				zombie = NULL;
 			}
@@ -58,11 +57,11 @@ static int reaper1(void* arg) {
 		preempt_disable();
 
 		struct thread* pos, *tmp;
-		list_for_each_entry_safe(pos, tmp, &rq->detached_list, block_link) {
+		list_for_each_entry_safe(pos, tmp, &rq->detached_list, zombie_link) {
 			if (atomic_load(&pos->refcnt) == 0) {
-				list_remove(&pos->block_link);
-				list_add_tail(&free_list, &pos->block_link);
-			} else if (timespec_cmp(timespec_sub(now, pos->detach_time), timespec_from_us(pos->reap_warn_deadline)) >= 0) {
+				list_remove(&pos->zombie_link);
+				list_add_tail(&free_list, &pos->zombie_link);
+			} else if (timespec_cmp(now, pos->reap_warn_deadline) >= 0) {
 				time_t diff = timespec_us(timespec_sub(now, pos->detach_time));
 #ifdef CONFIG_DEBUG
 				struct thread* th = pos;
@@ -70,14 +69,14 @@ static int reaper1(void* arg) {
 				struct thread* th = NULL;
 #endif
 				printk(PRINTK_WARN "reaper1: thread %p not reaped after %ld seconds, refcnt=%lu\n", th, diff / 1000000ul, atomic_load(&pos->refcnt));
-				pos->reap_warn_deadline += REAPER_WARN_US;
+				pos->reap_warn_deadline = timespec_add(pos->reap_warn_deadline, timespec_from_ms(20000));
 			}
 		}
 
 		preempt_enable();
 		while (!list_empty(&free_list)) {
-			struct thread* zombie = list_first_entry(&free_list, struct thread, block_link);
-			list_remove(&zombie->block_link);
+			struct thread* zombie = list_first_entry(&free_list, struct thread, zombie_link);
+			list_remove(&zombie->zombie_link);
 			free_thread(zombie);
 		}
 	}

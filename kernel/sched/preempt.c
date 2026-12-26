@@ -2,8 +2,6 @@
 #include <crater/sched.h>
 #include <crater/printk.h>
 
-#define SCHED_TICK_TIME_US 1000
-
 void preempt_disable(void) {
 	current_thread()->preempt_count++;
 	compiler_barrier();
@@ -22,40 +20,26 @@ void preempt_offset(long count) {
 	compiler_barrier();
 }
 
-static void do_preempt(void* event_handle, void* arg) {
-	(void)arg;
-
+static void preempt_timer_event(struct timer_event* event) {
 	struct cpu* cpu = current_cpu();
 	struct runqueue* rq = &cpu->runqueue;
 	struct thread* current = atomic_load(&rq->current);
 
 	spinlock_acquire(&rq->lock);
 
-	if (current != rq->idle) {
-		bool resched = rq->policy->ops->tick(rq, current);
-		if (!cpu->need_resched)
-			cpu->need_resched = resched;
-	} else {
+	if (current != rq->idle)
+		cpu->need_resched = rq->policy->ops->tick(rq, current);
+	else
 		cpu->need_resched = true;
-	}
 
 	spinlock_release(&rq->lock);
-
-	/* Now just re-arm the preempt event */
-	const struct timer_event_handler preempt_handler = { .fn = do_preempt, NULL };
-	bug(arm_timer_event_handle(event_handle, SCHED_TICK_TIME_US, &preempt_handler, TIMER_FLAG_PERCPU | TIMER_FLAG_HARDIRQ) != 0);
+	bug(timer_event_arm(event, timespec_from_ms(1)) != 0);
 }
 
 void preempt_init(void) {
-	const struct timer_event_handler preempt_handler = { .fn = do_preempt, NULL };
-
-	/* Use TIMER_FLAG_EVENT_ALLOC_ATOMIC here, otherwise a mutex will be acquired before the scheduler is fully initialized */
-	void* handle;
-	int err = arm_timer_event(SCHED_TICK_TIME_US, &preempt_handler,
-			TIMER_FLAG_PERCPU | TIMER_FLAG_HARDIRQ | TIMER_FLAG_EVENT_ALLOC_ATOMIC,
-			&handle);
-	if (err == -ENOMEM)
-		out_of_memory();
-	else if (err)
-		panic("Failed to arm preempt event: %i\n", err);
+	struct timer_event* event = &current_cpu()->sched_tick_event;
+	timer_event_init(event, preempt_timer_event, TIMER_FLAG_PERCPU | TIMER_EVENT_FLAG_HARDIRQ);
+	int err = timer_event_arm(event, timespec_from_ms(1));
+	if (err)
+		panic("Failed to arm preempt timer event: %d\n", err);
 }

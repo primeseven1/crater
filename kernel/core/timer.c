@@ -7,21 +7,10 @@
 #include <crater/printk.h>
 #include <crater/irq.h>
 
-struct timer_event {
-	struct cpu* cpu;
-	struct timespec expiration;
-	struct timer* timer;
-	struct timer_event_handler handler;
-	int flags;
-	struct slab_cache* cache;
-	struct list_node link;
-};
+static LIST_HEAD_DEFINE(driver_list);
+static SPINLOCK_DEFINE(driver_list_lock);
 
-static LIST_HEAD_DEFINE(timer_list);
-static LIST_HEAD_DEFINE(event_list);
-static SPINLOCK_DEFINE(timer_lock);
-
-static struct timer* pick_timer(int flags) {
+static struct timer_desc* get_timer(int flags) {
 	static const struct {
 		int feat;
 		int opt;
@@ -30,343 +19,377 @@ static struct timer* pick_timer(int flags) {
 		{ .feat = TIMER_FLAG_HIGH_PRECISION, .opt = 1u << __TIMER_FLAG_HIGH_PRECISION_BIT_OPTIONAL }
 	};
 
-	struct timer* ret = NULL;
+	struct timer_desc* ret = NULL;
 	int best_score = -1;
-
 	int required = 0;
 	for (size_t i = 0; i < ARRAY_SIZE(flag_pairs); i++) {
 		if ((flags & flag_pairs[i].feat) && !(flags & flag_pairs[i].opt))
 			required |= flag_pairs[i].feat;
 	}
 
-	struct timer* t;
-	list_for_each_entry(t, &timer_list, link) {
-		if ((t->flags & required) != required)
+	spinlock_acquire(&driver_list_lock);
+
+	struct timer_desc* d;
+	list_for_each_entry(d, &driver_list, link) {
+		if ((d->flags & required) != required)
 			continue;
 
 		int score = 0;
 		for (size_t i = 0; i < ARRAY_SIZE(flag_pairs); i++) {
 			int feat = flag_pairs[i].feat;
 			int opt = flag_pairs[i].opt;
-			if ((flags & opt) && (t->flags & feat))
+			if ((flags & opt) && (d->flags & feat))
 				score++;
 		}
 
 		if (score > best_score) {
 			best_score = score;
-			ret = t;
+			ret = d;
 		}
 	}
 
+	spinlock_release(&driver_list_lock);
 	return ret;
 }
 
-static struct timer_event* earliest_event(struct timer* timer) {
-	struct list_head* list = (timer->flags & TIMER_FLAG_PERCPU) ? &current_cpu()->timer_event_list : &event_list;
-	struct timer_event* earliest = NULL;
-	struct timer_event* event;
-	list_for_each_entry(event, list, link) {
-		if (event->timer != timer)
-			continue;
-		if (!earliest || timespec_cmp(earliest->expiration, event->expiration) > 0)
-			earliest = event;
+static struct timer_device* pick_device(int flags) {
+	struct timer_desc* desc = get_timer(flags);
+	if (!desc)
+		return NULL;
+	if (!(desc->flags & TIMER_FLAG_PERCPU))
+		return atomic_load(&desc->global_device);
+
+	struct timer_device* device;
+	list_for_each_entry(device, &current_cpu()->timer.devices, link) {
+		if (device->desc == desc)
+			return device;
 	}
-	return earliest;
+	return NULL;
 }
 
-static struct slab_cache* event_cache;
-static struct slab_cache* atomic_event_cache;
-
-static void timer_softirq(void) {
-	struct timer_event* events[5] = { NULL, NULL, NULL, NULL, NULL };
-	local_irq_disable();
-	struct cpu* cpu = current_cpu();
-	struct timer_event* ev, *tmp;
-	size_t i = 0;
-	list_for_each_entry_safe(ev, tmp, &cpu->softirq_timer_cb_list, link) {
-		if (i >= ARRAY_SIZE(events))
-			break;
-		events[i++] = ev;
-		list_remove(&ev->link);
-	}
-	local_irq_enable();
-
-	for (i = 0; i < ARRAY_SIZE(events); i++) {
-		ev = events[i];
-		if (!ev)
-			break;
-		int flags = ev->flags;
-		ev->handler.fn(ev, ev->handler.arg);
-		if (flags & TIMER_FLAG_EVENT_ALLOC_AUTOFREE)
-			free_timer_event_handle(ev);
-	}
-
-	local_irq_disable();
-	if (!list_empty(&cpu->softirq_timer_cb_list))
-		softirq_raise(SOFTIRQ_TIMER);
-	local_irq_enable();
-}
-
-static void do_percpu(void) {
-	struct cpu* cpu = current_cpu();
-	struct timespec now = time_fromboot();
-
-	struct timer_event* ev, *tmp;
-	list_for_each_entry_safe(ev, tmp, &cpu->timer_event_list, link) {
-		if (timespec_cmp(now, ev->expiration) >= 0) {
-			list_remove(&ev->link);
-			int flags = ev->flags;
-			if (flags & TIMER_FLAG_HARDIRQ) {
-				ev->handler.fn(ev, ev->handler.arg);
-				if (flags & TIMER_FLAG_EVENT_ALLOC_AUTOFREE)
-					free_timer_event_handle(ev);
-			} else {
-				list_add_tail(&cpu->softirq_timer_cb_list, &ev->link);
-				softirq_raise(SOFTIRQ_TIMER);
-			}
-		}
-	}
-}
-
-static void do_global(void) {
-	struct timespec now = time_fromboot();
-
-	while (1) {
-		/* TODO: Batch these */
-		spinlock_acquire(&timer_lock);
-		struct timer_event* ev = NULL;
-		struct timer_event* it, *tmp;
-		list_for_each_entry_safe(it, tmp, &event_list, link) {
-			if (timespec_cmp(now, it->expiration) >= 0) {
-				list_remove(&it->link);
-				ev = it;
-				break;
-			}
-		}
-		spinlock_release(&timer_lock);
-
-		if (!ev)
-			break;
-
-		int flags = ev->flags;
-		if (flags & TIMER_FLAG_HARDIRQ) {
-			ev->handler.fn(ev, ev->handler.arg);
-			if (flags & TIMER_FLAG_EVENT_ALLOC_AUTOFREE)
-				free_timer_event_handle(ev);
-		} else {
-			list_add_tail(&current_cpu()->softirq_timer_cb_list, &ev->link);
-			softirq_raise(SOFTIRQ_TIMER);
-		}
-	}
-}
-
-static void arm_earliest_event_locked(struct timer* timer) {
-	struct timer_event* earliest = earliest_event(timer);
-	if (!earliest)
+/* Program a timer device to trigger for the soonest event */
+static void program(struct timer_device* device) {
+	if (list_empty(&device->events)) {
+		device->desc->ops->stop(device);
 		return;
-
-	struct timespec now = time_fromboot();
-	struct timespec t = timespec_cmp(now, earliest->expiration) >= 0 ?
-		(struct timespec){ .tv_sec = 0, .tv_nsec = 0 } : timespec_sub(earliest->expiration, now);
-
-	int err = timer->ops->arm(timer, t, earliest);
-	if (err == -EBUSY)
-		err = timer->ops->rearm(timer, t, earliest);
-	bug(err != 0 && err != -EALREADY);
-}
-
-void do_timer_events(struct timer* source) {
-	bool percpu = !!(source->flags & TIMER_FLAG_PERCPU);
-	if (percpu) {
-		do_percpu();
-	} else {
-		do_global();
-		spinlock_acquire(&timer_lock);
 	}
 
-	arm_earliest_event_locked(source);
+	struct timer_event* first = list_first_entry(&device->events, struct timer_event, link);
+	struct timespec delta = timespec_sub(first->expiration, time_fromboot());
 
-	if (!percpu)
-		spinlock_release(&timer_lock);
+	i64 delta_ns;
+	if (ckd_timespec_ns(delta, &delta_ns))
+		delta_ns = I64_MAX;
+
+	device->desc->ops->program(device, (delta_ns > 0) ? delta_ns : 0);
 }
 
-void* alloc_timer_event_handle(int flags) {
-	if (flags & TIMER_FLAG_EVENT_ALLOC_AUTOFREE)
-		flags |= TIMER_FLAG_EVENT_ALLOC_ATOMIC;
-
-	struct slab_cache* cache = (flags & TIMER_FLAG_EVENT_ALLOC_ATOMIC) ? atomic_event_cache : event_cache;
-	struct timer_event* ret = slab_cache_alloc(cache);
-	if (ret) {
-		ret->cpu = NULL;
-		ret->expiration = (struct timespec){ .tv_sec = 0, .tv_nsec = 0 };
-		ret->timer = NULL;
-		ret->handler = (struct timer_event_handler){ .fn = NULL, .arg = NULL };
-		ret->flags = flags & (TIMER_FLAG_EVENT_ALLOC_ATOMIC | TIMER_FLAG_EVENT_ALLOC_AUTOFREE);
-		ret->cache = cache;
-		list_node_init(&ret->link);
+/* Enqueue an event, returns true if the event is now the earliest. Device is expected to be locked */
+static bool enqueue(struct timer_device* device, struct timer_event* event) {
+	struct timer_event* pos;
+	list_for_each_entry(pos, &device->events, link) {
+		if (timespec_cmp(pos->expiration, event->expiration) > 0) {
+			list_add_before(&pos->link, &event->link);
+			break;
+		}
 	}
-	return ret;
+	if (!list_node_linked(&event->link))
+		list_add_tail(&device->events, &event->link);
+
+	atomic_store(&event->device, device);
+	atomic_store(&event->state, TIMER_EVENT_STATE_PENDING);
+
+	return list_is_first(&device->events, &event->link);
 }
 
-void free_timer_event_handle(void* handle) {
-	slab_cache_free(((struct timer_event*)handle)->cache, handle);
-}
+static bool detach(struct timer_event* event) {
+	while (1) {
+		const int state = atomic_load(&event->state);
+		if (state == TIMER_EVENT_STATE_PENDING) {
+			struct timer_device* device = atomic_load(&event->device);
+			spinlock_acquire(&device->lock);
+			if (atomic_load(&event->state) == TIMER_EVENT_STATE_PENDING && atomic_load(&event->device) == device) {
+				list_remove(&event->link);
+				atomic_store(&event->state, TIMER_EVENT_STATE_IDLE);
+				spinlock_release(&device->lock);
+				return true;
+			}
+			spinlock_release(&device->lock);
+		} else if (state == TIMER_EVENT_STATE_QUEUED) {
+			struct cpu* cpu = atomic_load(&event->cpu);
+			spinlock_acquire(&cpu->timer.lock);
+			if (atomic_load(&event->state) == TIMER_EVENT_STATE_QUEUED && atomic_load(&event->cpu) == cpu) {
+				list_remove(&event->link);
+				atomic_store(&event->state, TIMER_EVENT_STATE_IDLE);
+				spinlock_release(&cpu->timer.lock);
+				return true;
+			}
+			spinlock_release(&cpu->timer.lock);
+		} else {
+			return false;
+		}
 
-int arm_timer_event_handle(void* handle, time_t us, const struct timer_event_handler* handler, int flags) {
-	if (!handler || !handler->fn)
-		return -EINVAL;
-	if (us < 0)
-		return -EINVAL;
-	struct timer* timer = pick_timer(flags);
-	if (!timer)
-		return -ENODEV;
-	if (timer->flags & TIMER_FLAG_PERCPU)
-		flags |= TIMER_FLAG_PERCPU;
-
-	struct timer_event* event = handle;
-	event->handler = *handler;
-	event->flags |= flags;
-	event->timer = timer;
-
-	struct timespec ts_us = timespec_from_us(us);
-	unsigned long irq_flags = local_irq_save();
-	event->expiration = timespec_add(time_fromboot(), ts_us);
-	event->cpu = (flags & TIMER_FLAG_PERCPU) ? current_cpu() : NULL;
-
-	struct list_head* list = event->cpu ? &event->cpu->timer_event_list : &event_list;
-	if (!event->cpu)
-		spinlock_acquire(&timer_lock);
-
-	list_add(list, &event->link);
-
-	int err = timer->ops->arm(timer, ts_us, event);
-	if (err == -EBUSY) {
-		struct timer_event* earliest = earliest_event(timer);
-		if (earliest == event)
-			err = timer->ops->rearm(timer, ts_us, event);
-		else
-			err = 0;
+		/* The event moved while the lock was being acquired, try again */
+		arch_cpu_relax();
 	}
-	if (err)
+}
+
+void timer_device_interrupt(struct timer_device* device) {
+	struct cpu* cpu = current_cpu();
+	bool raise = false;
+
+	const struct timespec now = time_fromboot();
+
+	spinlock_acquire(&device->lock);
+	while (!list_empty(&device->events)) {
+		struct timer_event* event = list_first_entry(&device->events, struct timer_event, link);
+		if (timespec_cmp(event->expiration, now) > 0)
+			break;
+
 		list_remove(&event->link);
+		if (event->flags & TIMER_EVENT_FLAG_HARDIRQ) {
+			atomic_store(&event->cpu, cpu);
+			atomic_store(&cpu->timer.hardirq_event, event);
+			atomic_store(&event->state, TIMER_EVENT_STATE_IDLE);
+			spinlock_release(&device->lock);
 
-	if (!event->cpu)
-		spinlock_release(&timer_lock);
+			event->handler(event);
+			atomic_store(&cpu->timer.hardirq_event, NULL);
+
+			spinlock_acquire(&device->lock);
+		} else {
+			spinlock_acquire(&cpu->timer.lock);
+			atomic_store(&event->cpu, cpu);
+			list_add_tail(&cpu->timer.softirq_queue, &event->link);
+			atomic_store(&event->state, TIMER_EVENT_STATE_QUEUED);
+			spinlock_release(&cpu->timer.lock);
+			raise = true;
+		}
+	}
+
+	program(device);
+	spinlock_release(&device->lock);
+
+	if (raise)
+		softirq_raise(SOFTIRQ_TIMER);
+}
+
+void timer_event_init(struct timer_event* event, timer_event_handler_t handler, int flags) {
+	atomic_store(&event->device, NULL);
+	atomic_store(&event->cpu, NULL);
+	event->expiration = (struct timespec){ .tv_sec = 0, .tv_nsec = 0 };
+	event->handler = handler;
+	event->flags = flags & (TIMER_FLAG_MASK | TIMER_FLAG_OPTIONAL_MASK);
+	atomic_store(&event->state, TIMER_EVENT_STATE_IDLE);
+	list_node_init(&event->link);
+}
+
+int timer_event_arm_abs(struct timer_event* event, struct timespec expiration) {
+	if (!event || !event->handler || expiration.tv_sec < 0 || !timespec_valid(expiration))
+		return -EINVAL;
+
+	int err = 0;
+	const unsigned long irq_flags = local_irq_save();
+
+	struct timer_device* device = pick_device(event->flags);
+	if (!device) {
+		err = -ENODEV;
+		goto out;
+	}
+
+	int expected = TIMER_EVENT_STATE_IDLE;
+	if (!atomic_compare_exchange_strong(&event->state, &expected, TIMER_EVENT_STATE_ARMING)) {
+		err = -EBUSY;
+		goto out;
+	}
+
+	detach(event);
+	spinlock_acquire(&device->lock);
+	event->expiration = expiration;
+	if (enqueue(device, event))
+		program(device);
+	spinlock_release(&device->lock);
+
+out:
 	local_irq_restore(irq_flags);
-
 	return err;
 }
 
-int arm_timer_event(time_t us, const struct timer_event_handler* handler, int flags, void** out_handle) {
-	struct timer_event* event = alloc_timer_event_handle(flags);
-	if (!event)
-		return -ENOMEM;
-	int err = arm_timer_event_handle(event, us, handler, flags);
-	if (err) {
-		free_timer_event_handle(event);
-		return err;
-	}
-	if (out_handle)
-		*out_handle = event;
-	return 0;
-}
-
-int cancel_timer_event(void* handle) {
-	if (!handle)
+int timer_event_arm(struct timer_event* event, struct timespec delay) {
+	if (!event || !event->handler || delay.tv_sec < 0 || !timespec_valid(delay))
 		return -EINVAL;
 
-	struct timer_event* event = handle;
-	bug(event->flags & TIMER_FLAG_EVENT_ALLOC_AUTOFREE);
+	struct timespec now = time_fromboot();
+	if (ckd_timespec_add(now, delay, &delay))
+		return -ERANGE;
 
-	unsigned long irq_flags = local_irq_save();
-	if (event->cpu != NULL && event->cpu != current_cpu()) {
-		local_irq_restore(irq_flags);
-		return -EBUSY;
-	}
+	return timer_event_arm_abs(event, delay);
+}
 
-	if (!event->cpu)
-		spinlock_acquire(&timer_lock);
-
-	event->timer->ops->cancel(event->timer, event);
-	if (list_node_linked(&event->link)) {
-		list_remove(&event->link);
-		arm_earliest_event_locked(event->timer);
-	}
-
-	if (!event->cpu)
-		spinlock_release(&timer_lock);
+bool timer_event_cancel(struct timer_event* event) {
+	const unsigned long irq_flags = local_irq_save();
+	const bool ret = detach(event);
 	local_irq_restore(irq_flags);
+	return ret;
+}
+
+bool timer_event_cancel_sync(struct timer_event* event) {
+	const bool ret = timer_event_cancel(event);
+
+	struct cpu* cpu = atomic_load(&event->cpu);
+	if (cpu) {
+		while (atomic_load(&cpu->timer.hardirq_event) == event || atomic_load(&cpu->timer.softirq_event) == event)
+			arch_cpu_relax();
+	}
+
+	return ret;
+}
+
+static void timer_softirq(void) {
+	struct cpu* cpu = current_cpu();
+
+	for (int i = 0; i < 8; i++) {
+		unsigned long irq_flags;
+		spinlock_acquire_irq_save(&cpu->timer.lock, &irq_flags);
+		if (list_empty(&cpu->timer.softirq_queue)) {
+			spinlock_release_irq_restore(&cpu->timer.lock, &irq_flags);
+			return;
+		}
+
+		struct timer_event* event = list_first_entry(&cpu->timer.softirq_queue, struct timer_event, link);
+		list_remove(&event->link);
+		atomic_store(&cpu->timer.softirq_event, event);
+		atomic_store(&event->state, TIMER_EVENT_STATE_IDLE);
+		spinlock_release_irq_restore(&cpu->timer.lock, &irq_flags);
+
+		event->handler(event);
+		atomic_store(&cpu->timer.softirq_event, NULL);
+	}
+
+	unsigned long irq_flags;
+	spinlock_acquire_irq_save(&cpu->timer.lock, &irq_flags);
+	const bool more = !list_empty(&cpu->timer.softirq_queue);
+	spinlock_release_irq_restore(&cpu->timer.lock, &irq_flags);
+	if (more)
+		softirq_raise(SOFTIRQ_TIMER);
+}
+
+int timer_device_register(struct timer_desc* desc, struct timer_device* device) {
+	if (!desc || !device)
+		return -EINVAL;
+
+	device->desc = desc;
+	spinlock_init(&device->lock);
+	list_head_init(&device->events);
+	list_node_init(&device->link);
+
+	if (desc->flags & TIMER_FLAG_PERCPU) {
+		unsigned long irq_flags = local_irq_save();
+		struct cpu* cpu = current_cpu();
+
+		struct timer_device* it;
+		list_for_each_entry(it, &cpu->timer.devices, link) {
+			if (it->desc == desc) {
+				local_irq_restore(irq_flags);
+				return -EEXIST;
+			}
+		}
+
+		device->cpu = cpu;
+		list_add_tail(&cpu->timer.devices, &device->link);
+		local_irq_restore(irq_flags);
+	} else {
+		device->cpu = NULL;
+		struct timer_device* expected = NULL;
+		if (!atomic_compare_exchange_strong(&desc->global_device, &expected, device))
+			return -EEXIST;
+	}
+
 	return 0;
 }
 
-extern struct timer _ld_kernel_timers_start[];
-extern struct timer _ld_kernel_timers_end[];
+static void add_driver(struct timer_desc* driver) {
+	unsigned long irq_flags;
+	spinlock_acquire_irq_save(&driver_list_lock, &irq_flags);
+	list_add(&driver_list, &driver->link);
+	spinlock_release_irq_restore(&driver_list_lock, &irq_flags);
+}
+
+static bool driver_list_empty(void) {
+	unsigned long irq_flags;
+	spinlock_acquire_irq_save(&driver_list_lock, &irq_flags);
+	const bool ret = list_empty(&driver_list);
+	spinlock_release_irq_restore(&driver_list_lock, &irq_flags);
+	return ret;
+}
+
+static int init_driver(struct timer_desc* desc) {
+	if (desc->probe_dependencies)
+		init_task_run_array(desc->probe_dependencies);
+	if (!desc->ops->probe())
+		return -ENODEV;
+
+	if (likely(desc->init_dependencies))
+		init_task_run_array(desc->init_dependencies);
+	else
+		printk(PRINTK_WARN "timer: %s has no init dependencies\n", desc->name);
+
+	return desc->ops->init(desc);
+}
+
+extern struct timer_desc _ld_kernel_timers_start[];
+extern struct timer_desc _ld_kernel_timers_end[];
 
 static u32 __atomic cpus_done = atomic_init(0);
 
-static void timers_ap_init(void) {
+static void timer_cpu_init(void) {
 	struct cpu* cpu = current_cpu();
-	list_head_init(&cpu->timer_event_list);
-	list_head_init(&cpu->softirq_timer_cb_list);
+	list_head_init(&cpu->timer.devices);
+	list_head_init(&cpu->timer.softirq_queue);
+	atomic_store(&cpu->timer.hardirq_event, NULL);
+	atomic_store(&cpu->timer.softirq_event, NULL);
+	spinlock_init(&cpu->timer.lock);
+}
 
-	for (struct timer* t = _ld_kernel_timers_start; t < _ld_kernel_timers_end; t++) {
-		if (!(t->flags & TIMER_FLAG_PERCPU))
+static void timers_percpu_init(void) {
+	for (struct timer_desc* d = _ld_kernel_timers_start; d < _ld_kernel_timers_end; d++) {
+		if (!(d->flags & TIMER_FLAG_PERCPU))
 			continue;
 
-		list_node_init(&t->link);
-		if (t->probe_dependencies)
-			init_task_run_array(t->probe_dependencies);
-		if (t->ops->probe()) {
-			if (likely(t->init_dependencies))
-				init_task_run_array(t->init_dependencies);
-			else
-				printk(PRINTK_WARN "timer: %s has no init dependencies\n", t->name);
-
-			/* Only add the timer if the last CPU is initializing it */
-			if (t->ops->init(t) == 0) {
-				if (atomic_add_fetch(&t->cpus_initialized, 1) == arch_get_cpu_count()) {
-					spinlock_acquire(&timer_lock);
-					list_add(&timer_list, &t->link);
-					spinlock_release(&timer_lock);
-				}
-			}
+		/* Only make the driver available once every CPU has a device */
+		if (init_driver(d) == 0) {
+			if (atomic_add_fetch(&d->cpus_initialized, 1) == arch_get_cpu_count())
+				add_driver(d);
 		}
 	}
 
-	if (unlikely(atomic_add_fetch(&cpus_done, 1) == arch_get_cpu_count() && list_empty(&timer_list)))
+	if (unlikely(atomic_add_fetch(&cpus_done, 1) == arch_get_cpu_count() && driver_list_empty()))
 		panic("No timers\n");
 }
 
+static void timers_ap_init(void) {
+	timer_cpu_init();
+	timers_percpu_init();
+}
+
 static void timers_init(void) {
+	timer_cpu_init();
 	softirq_register(SOFTIRQ_TIMER, timer_softirq);
 
-	const size_t te_sz = sizeof(struct timer_event);
-	const size_t te_align = alignof(struct timer_event);
-	event_cache = slab_cache_create(te_sz, te_align, MM_ZONE_NORMAL, NULL, NULL);
-	atomic_event_cache = slab_cache_create(te_sz, te_align, MM_ZONE_NORMAL | MM_ATOMIC, NULL, NULL);
-	if (!event_cache || !atomic_event_cache)
-		out_of_memory();
-
-	for (struct timer* t = _ld_kernel_timers_start; t < _ld_kernel_timers_end; t++) {
-		if (t->flags & TIMER_FLAG_PERCPU)
+	for (struct timer_desc* d = _ld_kernel_timers_start; d < _ld_kernel_timers_end; d++) {
+		list_node_init(&d->link);
+		if (d->flags & TIMER_FLAG_PERCPU)
 			continue;
-		list_node_init(&t->link);
-		if (t->probe_dependencies)
-			init_task_run_array(t->probe_dependencies);
-		if (t->ops->probe()) {
-			if (likely(t->init_dependencies))
-				init_task_run_array(t->init_dependencies);
-			else
-				printk(PRINTK_WARN "timer: %s has no init dependencies\n", t->name);
 
-			if (t->ops->init(t) == 0) {
-				spinlock_acquire(&timer_lock); /* Acquire the lock for the fence */
-				list_add(&timer_list, &t->link);
-				spinlock_release(&timer_lock);
-			}
+		if (init_driver(d) == 0) {
+			if (atomic_load(&d->global_device))
+				add_driver(d);
+			else
+				printk(PRINTK_WARN "timer: %s initialized without registering a device\n", d->name);
 		}
 	}
-	timers_ap_init();
+
+	timers_percpu_init();
 }
 
 INIT_TASK_DECLARE(heap_init_task);

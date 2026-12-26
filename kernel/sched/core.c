@@ -53,31 +53,25 @@ void sched_thread_detach(struct thread* thread) {
 	spinlock_release_irq_restore(&rq->lock, &flags);
 }
 
-static struct isr* __atomic resched_isr = atomic_init(NULL);
-
 static void resched_ipi(struct isr* isr) {
 	(void)isr;
 	current_cpu()->need_resched = true;
 }
 
-static void resched_timer_event(void* event_handle, void* arg) {
-	(void)event_handle;
-	(void)arg;
+static void resched_timer_event(struct timer_event* event) {
+	(void)event;
 	current_cpu()->need_resched = true;
 }
 
+static struct isr* __atomic resched_isr = atomic_init(NULL);
+static TIMER_EVENT_DEFINE(resched_event, resched_timer_event, TIMER_EVENT_FLAG_HARDIRQ);
+
 static void send_resched(struct cpu* cpu) {
-	/*
-	 * The ISR being NULL means that there is only one CPU, so instead set a timer event to trigger right away.
-	 * If irqctl_send_ipi() or arm_timer_event() fails, then there is nothing we can do. Can't print an error because
-	 * printk() may try to acquire scheduler locks.
-	 */
-	if (atomic_load(&resched_isr)) {
+	/* The ISR being NULL indicates that there is only one CPU, so arm a timer event that triggers right away */
+	if (atomic_load(&resched_isr))
 		irqctl_send_ipi(cpu, atomic_load(&resched_isr), 0);
-	} else {
-		const struct timer_event_handler handler = { .fn = resched_timer_event, .arg = NULL };
-		arm_timer_event(0, &handler, TIMER_FLAG_EVENT_ALLOC_AUTOFREE | TIMER_FLAG_HARDIRQ, NULL);
-	}
+	else
+		timer_event_arm(&resched_event, timespec_from_ns(0)); /* Can fail with -EBUSY, but that's fine */
 }
 
 int sched_enqueue(struct thread* thread) {
@@ -182,10 +176,17 @@ void schedule_preempt_irq(void) {
 
 int schedule(void) {
 	bug(in_atomic());
+
 	local_irq_disable();
 	__schedule();
-	int ret = atomic_load(&current_thread()->wakeup_errno);
+	struct thread* thread = current_thread();
+	int ret = atomic_load(&thread->wakeup_errno);
 	local_irq_enable();
+
+	/* The thread might have been put to sleep with a timer event that wakes it. If woken up early, cancel it here. */
+	if (timer_event_cancel_sync(&current_thread()->sched_timer_event))
+		THREAD_RELEASE(thread);
+
 	return ret;
 }
 
@@ -209,7 +210,7 @@ static void __sched_wakeup_locked(struct thread* thread, int wakeup_errno) {
 	struct thread* rq_current = atomic_load(&rq->current);
 
 	/* Not interruptible, just let the thread wake up normally */
-	if (wakeup_errno == -EINTR && !(atomic_load(&thread->state_flags) & THREAD_STATE_FLAG_INTERRUPTIBLE))
+	if (wakeup_errno == -EINTR && !(atomic_load(&thread->sleep_flags) & SLEEP_INTERRUPTIBLE))
 		return;
 
 	int expected = THREAD_SLEEPING;
@@ -217,7 +218,7 @@ static void __sched_wakeup_locked(struct thread* thread, int wakeup_errno) {
 		/* The thread is in between sched_prepare_sleep() and the context switch */
 		if (atomic_compare_exchange_strong(&thread->state, &expected, THREAD_RUNNING)) {
 			atomic_store(&thread->wakeup_errno, wakeup_errno);
-			atomic_store(&thread->state_flags, 0);
+			atomic_store(&thread->sleep_flags, 0);
 		}
 		return;
 	}
@@ -226,7 +227,7 @@ static void __sched_wakeup_locked(struct thread* thread, int wakeup_errno) {
 		return;
 
 	atomic_store(&thread->wakeup_errno, wakeup_errno);
-	atomic_store(&thread->state_flags, 0);
+	atomic_store(&thread->sleep_flags, 0);
 
 	bug(rq->policy->ops->enqueue(rq, thread) != 0);
 	if (atomic_load(&thread->prio) > atomic_load(&rq_current->prio))
@@ -241,58 +242,36 @@ void sched_wakeup(struct thread* thread, int wakeup_errno) {
 	spinlock_release_irq_restore(&rq->lock, &irq_flags);
 }
 
-struct sched_timer_arg {
-	struct thread* thread;
-	unsigned long long gen;
-};
-
-static struct slab_cache* atomic_sta_cache;
-
-static void sched_timer_handler(void* event_handle, void* arg) {
-	struct sched_timer_arg* targ = arg;
-	struct thread* thread = targ->thread;
+static void sched_timer_event_handler(struct timer_event* event) {
+	struct thread* thread = container_of(event, struct thread, sched_timer_event);
 	struct runqueue* rq = &atomic_load(&thread->topology.cpu)->runqueue;
 
 	unsigned long irq_flags;
 	spinlock_acquire_irq_save(&rq->lock, &irq_flags);
 
 	/* Only wake if this timer is for the current sleep */
-	if (atomic_load(&thread->sleep_gen) == targ->gen) {
+	if (atomic_load(&thread->sleep_gen) == atomic_load(&thread->sleep_timer_gen)) {
 		int wakeup_errno = 0;
-		if (atomic_load(&thread->state_flags) & THREAD_STATE_FLAG_TIMEOUT)
+		if (atomic_load(&thread->sleep_flags) & SLEEP_TIMEOUT)
 			wakeup_errno = -ETIME;
 		__sched_wakeup_locked(thread, wakeup_errno);
 	}
 
 	spinlock_release_irq_restore(&rq->lock, &irq_flags);
-
 	THREAD_RELEASE(thread);
-	slab_cache_free(atomic_sta_cache, targ);
-	free_timer_event_handle(event_handle);
 }
 
 int sched_prepare_sleep(time_t us, int flags) {
 	bug(in_interrupt() == true);
-	if ((flags & THREAD_STATE_FLAG_TIMEOUT) && us == 0)
-		return -EINVAL;
+
 	if (us < 0)
+		return -EINVAL;
+	if ((flags & SLEEP_TIMEOUT) && us == 0)
 		return -EINVAL;
 
 	struct thread* thread = current_thread();
-
-	void* handle = NULL;
-	struct sched_timer_arg* targ = NULL;
-	if (us != 0) {
-		/* Freed in an atomic context, and this function also may be called in an atomic context */
-		handle = alloc_timer_event_handle(TIMER_FLAG_EVENT_ALLOC_ATOMIC);
-		if (!handle)
-			return -ENOMEM;
-		targ = slab_cache_alloc(atomic_sta_cache);
-		if (!targ) {
-			free_timer_event_handle(handle);
-			return -ENOMEM;
-		}
-	}
+	if (atomic_load(&thread->sched_timer_event.state) != TIMER_EVENT_STATE_IDLE)
+		return -EBUSY;
 
 	int err = 0;
 	unsigned long irq_flags = local_irq_save();
@@ -300,23 +279,19 @@ int sched_prepare_sleep(time_t us, int flags) {
 	struct runqueue* rq = &current_cpu()->runqueue;
 	spinlock_acquire(&rq->lock);
 
-	unsigned long long gen = atomic_add_fetch(&thread->sleep_gen, 1);
-	atomic_store(&thread->state_flags, flags);
+	unsigned long gen = atomic_add_fetch(&thread->sleep_gen, 1);
+	atomic_store(&thread->sleep_flags, flags);
 	atomic_store(&thread->wakeup_errno, 0);
 	atomic_store(&thread->state, THREAD_SLEEPING);
 
 	spinlock_release(&rq->lock);
 
-	if (handle) {
+	if (us != 0) {
 		THREAD_HOLD(thread); /* Thread might be reaped before the timer event fires, so hold a reference */
-		targ->thread = thread;
-		targ->gen = gen;
-		const struct timer_event_handler handler = { .fn = sched_timer_handler, .arg = targ };
-		err = arm_timer_event_handle(handle, us, &handler, 0);
+		atomic_store(&thread->sleep_timer_gen, gen);
+		err = timer_event_arm(&thread->sched_timer_event, timespec_from_us(us));
 		if (err) {
 			atomic_store(&thread->state, THREAD_RUNNING);
-			free_timer_event_handle(handle);
-			slab_cache_free(atomic_sta_cache, targ);
 			THREAD_RELEASE(thread);
 		}
 	}
@@ -336,12 +311,44 @@ _Noreturn void sched_thread_exit(void) {
 	bug(atomic_exchange(&thread->state, THREAD_ZOMBIE) != THREAD_RUNNING);
 
 	struct runqueue* rq = &current_cpu()->runqueue;
-	list_add_tail(&rq->zombie_list, &thread->block_link);
+	list_add_tail(&rq->zombie_list, &thread->zombie_link);
 	semaphore_signal(&rq->reaper_sem);
 
 	local_irq_enable();
 	schedule();
 	bug("unreachable");
+}
+
+int sched_prepare_thread(struct thread* thread) {
+	int err = arch_context_init(&thread->context);
+	if (unlikely(err))
+		return err;
+
+	thread->kernel_stack_top = NULL;
+	atomic_store(&thread->proc, NULL);
+	thread->mm_struct = NULL;
+	atomic_store(&thread->topology.cpu, NULL);
+	atomic_store(&thread->topology.migratable, false);
+	atomic_store(&thread->topology.on_cpu, false);
+	cpumask_memset(&thread->topology.cpumask, 0);
+	thread->in_usercopy = 0;
+	thread->preempt_count = 0;
+	atomic_store(&thread->prio, 0);
+	atomic_store(&thread->state, THREAD_NEW);
+	atomic_store(&thread->sleep_flags, 0);
+	atomic_store(&thread->wakeup_errno, 0);
+	timer_event_init(&thread->sched_timer_event, sched_timer_event_handler, 0);
+	atomic_store(&thread->sleep_gen, 0);
+	atomic_store(&thread->sleep_timer_gen, 0);
+	list_node_init(&thread->proc_link);
+	list_node_init(&thread->sleep_link);
+	list_node_init(&thread->zombie_link);
+	thread->detach_time = (struct timespec){ .tv_sec = 0, .tv_nsec = 0 };
+	thread->reap_warn_deadline = (struct timespec){ .tv_sec = 0, .tv_nsec = 0 };
+	atomic_store(&thread->should_exit, false);
+	atomic_store(&thread->refcnt, 1);
+
+	return 0;
 }
 
 static struct proc* kernel_proc;
@@ -421,11 +428,6 @@ static void sched_bootstrap_processor(void) {
 }
 
 static void sched_init(void) {
-	atomic_sta_cache = slab_cache_create(sizeof(struct sched_timer_arg), alignof(struct sched_timer_arg),
-			MM_ZONE_NORMAL | MM_ATOMIC, NULL, NULL);
-	if (!atomic_sta_cache)
-		out_of_memory();
-
 	bug(proc_get(0, &kernel_proc) != 0);
 	if (arch_get_cpu_count() > 1) {
 		struct isr* isr = alloc_isr();

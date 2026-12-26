@@ -70,7 +70,7 @@ unsigned int waitq_wake(struct waitq* wq, unsigned int nr_exclusive, unsigned lo
 
 int __waitq_wait_start(struct __waitq_wait* wait, struct waitq* wq, bool (*cb)(struct waitq_entry*, unsigned long), void* private, bool exclusive, bool timed, time_t us, int flags) {
 	bug(in_interrupt());
-	if (flags & THREAD_STATE_FLAG_TIMEOUT)
+	if (flags & SLEEP_TIMEOUT)
 		return -EINVAL;
 	if (timed && us < 0)
 		return -EINVAL;
@@ -100,7 +100,7 @@ int __waitq_wait_sleep(struct __waitq_wait* wait) {
 		us = timespec_us(timespec_sub(wait->deadline, now));
 		if (us == 0)
 			us = 1;
-		flags |= THREAD_STATE_FLAG_TIMEOUT;
+		flags |= SLEEP_TIMEOUT;
 	}
  
 	wait->entry.flags &= ~WAITQ_ENTRY_WOKEN;

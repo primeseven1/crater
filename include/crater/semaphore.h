@@ -34,7 +34,7 @@ static inline void semaphore_init(struct semaphore* sem, long count) {
 int semaphore_wait(struct semaphore* sem, int flags);
 
 /**
- * @brief Wait for an event with a timout
+ * @brief Wait for an event with a timeout
  *
  * @param sem The event to wait for
  * @param us The number of microseconds to wait for before timing out
@@ -56,7 +56,7 @@ void semaphore_signal(struct semaphore* sem);
  * @brief Reset a semaphore back to zero
  * @param sem The semaphore to reset
  * @retval -EBUSY Semaphore has waiters
- * @reval 0 Successful
+ * @retval 0 Successful
  */
 int semaphore_reset(struct semaphore* sem);
 

@@ -6,6 +6,7 @@
 #include <crater/panic.h>
 #include <crater/smp.h>
 #include <crater/cred.h>
+#include <crater/timer.h>
 
 #include <arch/posix.h>
 #include <arch/context.h>
@@ -19,8 +20,8 @@
 #define THREAD_ZOMBIE 4
 #define THREAD_DEAD 5
 
-#define THREAD_STATE_FLAG_INTERRUPTIBLE (1 << 0)
-#define THREAD_STATE_FLAG_TIMEOUT (1 << 1)
+#define SLEEP_INTERRUPTIBLE (1 << 0)
+#define SLEEP_TIMEOUT (1 << 1)
 
 #define SCHED_PRIO_MIN 1
 #define SCHED_PRIO_DEFAULT 45
@@ -44,31 +45,30 @@ struct topology {
 
 struct thread {
 	void* kernel_stack_top; /* The stack to switch to on userspace -> kernel, and for kthreads */
+	struct proc* __atomic proc; /* Process this thread is attached to */
+	struct mm* mm_struct; /* The current memory management context, might be different from proc->mm_struct */
 	struct topology topology; /* What CPU's this thread can run on */
-	struct proc* __atomic proc; /* Process this thread is associated with */
-	struct mm* mm_struct; /* Current memory context. May be different from proc->mm_struct */
 	struct context context; /* CPU registers */
-	long in_usercopy; /* Kernel space accessing user space */
-	long preempt_count; /* If zero, the thread can be preempted */
-	int __atomic prio, state, state_flags, wakeup_errno; /* Thread priority and state */
-	bool __atomic should_exit;
-	unsigned long long __atomic sleep_gen; /* Prevents stale wakeups */
-	struct list_node proc_link, block_link;
-	struct timespec detach_time; /* The time the reaper detached the this thread */
-	time_t reap_warn_deadline; /* For when the thread takes too long to get freed */
+	long in_usercopy, preempt_count; /* in_usercopy: If zero, usercopy is disabled. preempt_count: If zero, the thread can be preempted */
+	int __atomic prio, state, sleep_flags, wakeup_errno; /* Thread priority and state */
+	struct timer_event sched_timer_event; /* Timer event primarily for sleeps */
+	unsigned long __atomic sleep_gen, sleep_timer_gen; /* Prevents stale wakeups */
+	struct list_node proc_link, sleep_link, zombie_link; /* proc_link: For the thread list. sleep_link: Can be used for anything implementing a sleep. zombie_link: For the reaper */
+	struct timespec detach_time, reap_warn_deadline; /* When the reaper should warn about the thread not being destroyed */
+	bool __atomic should_exit; /* Self explanatory */
 	unsigned long __atomic refcnt;
 };
 static_assert(offsetof(struct thread, kernel_stack_top) == 0);
 
 #define THREAD_HOLD(t) \
 	do { \
-		static_assert(__builtin_types_compatible_p(typeof(t), struct thread*), "__builtin_types_compatible_p(typeof(p), struct thread*)"); \
-		atomic_fetch_add(&(t)->refcnt, 1); \
+		struct thread* const ____t = (t); \
+		atomic_fetch_add(&____t->refcnt, 1); \
 	} while (0)
 #define THREAD_RELEASE(t) \
 	do { \
-		static_assert(__builtin_types_compatible_p(typeof(t), struct thread*), "__builtin_types_compatible_p(typeof(p), struct thread*)"); \
-		atomic_fetch_sub(&(t)->refcnt, 1); \
+		struct thread* const ____t = (t); \
+		atomic_fetch_sub(&____t->refcnt, 1); \
 	} while (0)
 
 /**
