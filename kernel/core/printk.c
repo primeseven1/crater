@@ -160,7 +160,7 @@ static int printk_kthread(void* arg) {
 	(void)arg;
 	char msg_buf[PRINTK_MAX_LEN + PRINTK_TIME_LEN + 1];
 	while (1) {
-		semaphore_wait(&printk_rb_sem, 0);
+		semaphore_wait(&printk_rb_sem, NULL, 0);
 		dump_message(msg_buf, sizeof(msg_buf));
 	}
 

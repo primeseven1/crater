@@ -29,7 +29,16 @@ struct poll_vnode {
 #define POLL_EVENTS_ALWAYS (POLLERR | POLLHUP)
 #define POLL_EVENTS_DEFAULT (POLLIN | POLLOUT | POLLRDNORM | POLLWRNORM)
 
+/**
+ * @brief Initialize a poll table
+ * @param pt The poll table
+ */
 void poll_table_init(struct poll_table* pt);
+
+/**
+ * @brief Destroy a poll table
+ * @param pt The table to destroy
+ */
 void poll_table_destroy(struct poll_table* pt);
 
 /**
@@ -49,14 +58,14 @@ void poll_table_add(struct poll_table* pt, struct waitq* wq);
  * @brief Sleep until a waitqueue in the poll table is woken.
  *
  * @param pt The poll table
- * @param us The number of microseconds to wait before timing out
- * @param flags Thread sleep flags (THREAD_STATE_FLAG_*)
+ * @param deadline The absolute time for when to time out, NULL waits forever
+ * @param flags Thread sleep flags (SLEEP_*)
  *
  * @retval 0 A waitqueue was woken, the readiness needs to be checked again
  * @retval -ETIME Timed out
  * @retval -EINTR Interrupted by a signal
  */
-int poll_table_sleep(struct poll_table* pt, time_t us, int flags);
+int poll_table_sleep(struct poll_table* pt, const struct timespec* deadline, int flags);
 
 /**
  * @brief Wait for events on a set of vnodes
@@ -66,15 +75,15 @@ int poll_table_sleep(struct poll_table* pt, time_t us, int flags);
  *
  * @param vnodes The vnodes to poll, can be NULL if the count is zero
  * @param count The number of vnodes, when zero this function just does a sleep
- * @param us The number of microseconds to wait. A value of zero only checks without sleeping. Negative waits forever
- * @param flags Thread sleep flags (THREAD_STATE_FLAG_*)
+ * @param deadline The absolute time for when to time out, NULL waits forever. If the time has already passed, this only checks without sleeping
+ * @param flags Thread sleep flags (THREAD_SLEEP_*)
  *
  * @retval -EINVAL count is bigger than INT_MAX
  * @retval -ENOMEM Out of memory while adding waitqueues
- * @retval -EINTR Interrupted, only possible with THREAD_STATE_FLAG_INTERRUPTIBLE
+ * @retval -EINTR Interrupted, only possible with SLEEP_INTERRUPTIBLE
  * @return The number of vnodes with a non-zero revents value, 0 if timed out
  */
-int poll_vnodes(struct poll_vnode* vnodes, size_t count, time_t us, int flags);
+int poll_vnodes(struct poll_vnode* vnodes, size_t count, const struct timespec* deadline, int flags);
 
 /**
  * @brief Tell pollers (and sleepers) that the readiness of something changed

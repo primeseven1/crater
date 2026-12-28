@@ -4,6 +4,7 @@
 #include <crater/vmm.h>
 #include <crater/timer.h>
 #include <crater/irq.h>
+#include <crater/timekeeper.h>
 #include <arch/processor.h>
 
 static inline int clamp_prio(int prio) {
@@ -261,12 +262,10 @@ static void sched_timer_event_handler(struct timer_event* event) {
 	THREAD_RELEASE(thread);
 }
 
-int sched_prepare_sleep(time_t us, int flags) {
+int sched_prepare_sleep(const struct timespec* deadline, int flags) {
 	bug(in_interrupt() == true);
 
-	if (us < 0)
-		return -EINVAL;
-	if ((flags & SLEEP_TIMEOUT) && us == 0)
+	if ((deadline && (deadline->tv_sec < 0 || !timespec_valid(*deadline))) || ((flags & SLEEP_TIMEOUT) && !deadline))
 		return -EINVAL;
 
 	struct thread* thread = current_thread();
@@ -286,10 +285,10 @@ int sched_prepare_sleep(time_t us, int flags) {
 
 	spinlock_release(&rq->lock);
 
-	if (us != 0) {
+	if (deadline) {
 		THREAD_HOLD(thread); /* Thread might be reaped before the timer event fires, so hold a reference */
 		atomic_store(&thread->sleep_timer_gen, gen);
-		err = timer_event_arm(&thread->sched_timer_event, timespec_from_us(us));
+		err = timer_event_arm_abs(&thread->sched_timer_event, *deadline);
 		if (err) {
 			atomic_store(&thread->state, THREAD_RUNNING);
 			THREAD_RELEASE(thread);
@@ -297,6 +296,26 @@ int sched_prepare_sleep(time_t us, int flags) {
 	}
 
 	local_irq_restore(irq_flags);
+	return err;
+}
+
+int nsleep(i64 ns) {
+	if (ns < 0)
+		return -EINVAL;
+
+	const struct timespec duration = timespec_from_ns(ns);
+	int err = 0;
+	if (ns != 0) {
+		struct timespec deadline;
+		if (!ckd_timespec_add(time_fromboot(), duration, &deadline)) {
+			err = sched_prepare_sleep(&deadline, 0);
+			if (err == 0)
+				err = schedule();
+		} else {
+			err = -ERANGE;
+		}
+	}
+
 	return err;
 }
 

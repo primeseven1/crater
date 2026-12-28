@@ -31,7 +31,7 @@ static int softirqd(void* arg) {
 		if (reschedule)
 			schedule();
 
-		int err = semaphore_wait(&cpu->softirq.sem, 0);
+		int err = semaphore_wait(&cpu->softirq.sem, NULL, 0);
 		if (unlikely(err))
 			continue;
 

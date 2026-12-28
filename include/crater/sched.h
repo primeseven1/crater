@@ -126,14 +126,14 @@ void sched_wakeup(struct thread* thread, int wakeup_errno);
 /**
  * @brief Prepare for a thread sleep
  *
- * @param us The number of microseconds to sleep for
+ * @param deadline The time from boot for when the sleep should stop. NULL sleeps forever until something else wakes the thread
  * @param flags The sleep state flags
  *
- * @retval -EINVAL us is zero, but the state is THREAD_SLEEPING
+ * @retval -EINVAL The deadline is invalid, or SLEEP_TIMEOUT is set without one
  * @retval -EBUSY Already prepared for a sleep
  * @retval 0 Successful
  */
-int sched_prepare_sleep(time_t us, int flags);
+int sched_prepare_sleep(const struct timespec* deadline, int flags);
 
 /**
  * @brief Exit the current thread
@@ -172,28 +172,20 @@ int schedule(void);
 int sched_yield(void);
 
 /**
- * @brief Sleep for n microseconds
- * @param us Microseconds to sleep for
- */
-static inline int usleep(time_t us) {
-	if (us == 0)
-		return 0;
-	int err = sched_prepare_sleep(us, 0);
-	return (err == 0) ? schedule() : err;
-}
-
-/**
- * @brief Sleep for n milliseconds
- * @param ms Milliseconds to sleep for
- */
-static inline int msleep(time_t ms) {
-	return usleep(ms * 1000);
-}
-
-/**
  * @brief Sleep for n nanoseconds
- * @param ns Nanoseconds to sleep for
+ * @param ns The number of nanoseconds to sleep for
+ * @retval 0 Successful
+ * @retval -EINVAL ns is less than zero
+ * @retval -ERANGE time_fromboot() + ns cannot be represented
  */
-static inline int nsleep(time_t ns) {
-	return usleep((ns + 999) / 1000);
+int nsleep(i64 ns);
+
+static inline int usleep(i64 us) {
+	i64 ns;
+	return ckd_mul(&ns, us, 1000) ? -ERANGE : nsleep(ns);
+}
+
+static inline int msleep(i64 ms) {
+	i64 ns;
+	return ckd_mul(&ns, ms, 1000000) ? -ERANGE : nsleep(ns);
 }

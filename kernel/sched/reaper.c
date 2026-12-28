@@ -3,13 +3,11 @@
 #include <crater/printk.h>
 #include <crater/timekeeper.h>
 
-#define REAPER_POLL_US (100u * 1000) /* 100 milliseconds */
-
 /* Detaches a thread from the runqueue and process. If the refcount is more than zero, it hands it off to reaper1 */
 static int reaper0(void* arg) {
 	struct runqueue* const rq = arg;
 	while (1) {
-		const int err = semaphore_wait(&rq->reaper_sem, 0);
+		const int err = semaphore_wait(&rq->reaper_sem, NULL, 0);
 		if (unlikely(err))
 			continue;
 
@@ -45,8 +43,9 @@ static int reaper0(void* arg) {
  */
 static int reaper1(void* arg) {
 	struct runqueue* const rq = arg;
+	const struct timespec poll_us = timespec_from_ms(100);
 	while (1) {
-		int err = semaphore_wait_timed(&rq->__reaper1_sem, REAPER_POLL_US, 0);
+		int err = semaphore_wait(&rq->__reaper1_sem, &poll_us, SLEEP_TIMEOUT);
 		if (err != 0 && err != -ETIME)
 			continue;
 		

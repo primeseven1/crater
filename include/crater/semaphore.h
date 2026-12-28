@@ -16,6 +16,13 @@ struct semaphore {
 }
 #define SEMAPHORE_INITIALIZER(n, c) \
 	{ .count = c, .wait_queue = LIST_HEAD_INITIALIZER(n.wait_queue), .lock = SPINLOCK_INITIALIZER }
+
+/**
+ * @brief Initialize a semaphore
+ *
+ * @param sem The semaphore
+ * @param count The number the counter starts at
+ */
 static inline void semaphore_init(struct semaphore* sem, long count) {
 	sem->count = count;
 	list_head_init(&sem->wait_queue);
@@ -23,31 +30,22 @@ static inline void semaphore_init(struct semaphore* sem, long count) {
 }
 
 /**
- * @brief Wait for an event
+ * @brief Wait on a semaphore
  *
- * @param sem The event to wait for
- * @param flags Sleep flags for the thread (SCHED_SLEEP_*)
+ * @param sem The semaphore
+ * @param timeout The maximum amount of time to wait, this argument is ignored if SLEEP_TIMEOUT is not set
+ * @param flags SLEEP_* flags, in crater/sched_types.h
  *
- * @retval -EINTR Interrupted by a signal
- * @retval 0 Successful
- */
-int semaphore_wait(struct semaphore* sem, int flags);
-
-/**
- * @brief Wait for an event with a timeout
- *
- * @param sem The event to wait for
- * @param us The number of microseconds to wait for before timing out
- * @param flags Sleep flags for the thread
- *
+ * @retval -EINVAL Invalid deadline
  * @retval -EINTR Interrupted by a signal
  * @retval -ETIME Timed out
+ * @retval -ERANGE time_fromboot() + timeout cannot be represented
  * @retval 0 Successful
  */
-int semaphore_wait_timed(struct semaphore* sem, time_t us, int flags);
+int semaphore_wait(struct semaphore* sem, const struct timespec* timeout, int flags);
 
 /**
- * @brief Signal an event
+ * @brief Signal a semaphore
  * @param sem The event to signal
  */
 void semaphore_signal(struct semaphore* sem);
@@ -61,8 +59,9 @@ void semaphore_signal(struct semaphore* sem);
 int semaphore_reset(struct semaphore* sem);
 
 /**
- * @brief Check for an event without blocking
- * @param sem The event to check
- * @return true if successful
+ * @brief Try to decrease the semaphore counter by one without sleeping
+ * @param sem The semaphore
+ * @retval 0 Successful
+ * @retval -EAGAIN Failed to decrease the counter
  */
-bool semaphore_try(struct semaphore* sem);
+int semaphore_try(struct semaphore* sem);

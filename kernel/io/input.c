@@ -114,7 +114,7 @@ static void process_queue(void) {
 static int input_worker(void* arg) {
 	(void)arg;
 	while (1) {
-		semaphore_wait(&pending_sem, 0);
+		semaphore_wait(&pending_sem, NULL, 0);
 		mutex_acquire(&input_mtx);
 		process_queue();
 		mutex_release(&input_mtx);

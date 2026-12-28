@@ -13,27 +13,11 @@ void mutex_acquire(mutex_t* lock) {
 
 	struct thread* thread = current_thread();
 	bug(atomic_load_explicit(&lock->owner, memory_order_relaxed) == thread);
-
-	bug(semaphore_wait(&lock->sem, 0) != 0);
+	bug(semaphore_wait(&lock->sem, NULL, 0) != 0);
 	atomic_store_explicit(&lock->owner, thread, memory_order_relaxed);
 }
 
-int mutex_acquire_safe(mutex_t* lock) {
-	if (unlikely(atomic_load_explicit(&use_spinlock, memory_order_relaxed))) {
-		spinlock_acquire(&lock->spinlock);
-		return 0;
-	}
-
-	struct thread* thread = current_thread();
-	if (atomic_load_explicit(&lock->owner, memory_order_relaxed) == thread)
-		return -EDEADLK;
-
-	bug(semaphore_wait(&lock->sem, 0) != 0);
-	atomic_store_explicit(&lock->owner, thread, memory_order_relaxed);
-	return 0;
-}
-
-int mutex_acquire_timed(mutex_t* lock, time_t us) {
+int mutex_acquire_timed(mutex_t* lock, const struct timespec* timeout) {
 	if (unlikely(atomic_load_explicit(&use_spinlock, memory_order_relaxed))) {
 		spinlock_acquire(&lock->spinlock);
 		return 0;
@@ -42,23 +26,23 @@ int mutex_acquire_timed(mutex_t* lock, time_t us) {
 	struct thread* thread = current_thread();
 	bug(atomic_load_explicit(&lock->owner, memory_order_relaxed) == thread);
 
-	int res = semaphore_wait_timed(&lock->sem, us, 0);
-	if (res == 0)
+	int err = semaphore_wait(&lock->sem, timeout, SLEEP_TIMEOUT);
+	if (err == 0)
 		atomic_store_explicit(&lock->owner, thread, memory_order_relaxed);
-	return res;
+	return err;
 }
 
-bool mutex_try_acquire(mutex_t* lock) {
+int mutex_try_acquire(mutex_t* lock) {
 	if (unlikely(atomic_load_explicit(&use_spinlock, memory_order_relaxed)))
-		return spinlock_try_acquire(&lock->spinlock);
+		return spinlock_try_acquire(&lock->spinlock) ? 0 : -EAGAIN;
 
 	struct thread* thread = current_thread();
 	bug(atomic_load_explicit(&lock->owner, memory_order_relaxed) == thread);
 
-	bool success = semaphore_try(&lock->sem);
-	if (success)
+	int err = semaphore_try(&lock->sem);
+	if (err == 0)
 		atomic_store_explicit(&lock->owner, thread, memory_order_relaxed);
-	return success;
+	return err;
 }
 
 void mutex_release(mutex_t* lock) {

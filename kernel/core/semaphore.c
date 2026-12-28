@@ -1,93 +1,66 @@
 #include <crater/semaphore.h>
+#include <crater/timekeeper.h>
 #include <crater/sched.h>
 
-static int handle_wakeup_race(struct semaphore* sem, struct thread* current, int wakeup_errno) {
-	unsigned long irq_flags;
-	spinlock_acquire_irq_save(&sem->lock, &irq_flags);
-
-	if (wakeup_errno == -EINTR || wakeup_errno == -ETIME) {
-		if (list_node_linked(&current->sleep_link)) {
-			list_remove(&current->sleep_link);
-			sem->count++;
-		} else {
-			wakeup_errno = 0;
-		}
-
-	}
-
-	spinlock_release_irq_restore(&sem->lock, &irq_flags);
-	return wakeup_errno;
-}
-
-int semaphore_wait(struct semaphore* sem, int flags) {
-	if (flags & SLEEP_TIMEOUT)
+int semaphore_wait(struct semaphore* sem, const struct timespec* timeout, int flags) {
+	const bool timed = !!(flags & SLEEP_TIMEOUT);
+	if (timed && (!timeout || timeout->tv_sec < 0 || !timespec_valid(*timeout)))
 		return -EINVAL;
 
-	int errno = 0;
+	int err = 0;
 
 	unsigned long irq_flags;
 	spinlock_acquire_irq_save(&sem->lock, &irq_flags);
 
-	if (--sem->count < 0) {
-		struct thread* thread = current_thread();
+	if (--sem->count >= 0)
+		goto out;
 
-		list_add_tail(&sem->wait_queue, &thread->sleep_link);
-		errno = sched_prepare_sleep(0, flags);
-		if (likely(errno == 0)) {
-			spinlock_release_irq_restore(&sem->lock, &irq_flags);
-			errno = schedule();
-			bug(errno == -ETIME);
-			if (errno == -EINTR)
-				bug(!(flags & SLEEP_INTERRUPTIBLE));
-			return handle_wakeup_race(sem, thread, errno);
-		} else {
-			list_remove(&thread->sleep_link);
+	struct timespec deadline;
+	if (timed) {
+		if (timeout->tv_sec == 0 && timeout->tv_nsec == 0)
+			err = -ETIME; /* Acts like semaphore_try(), but not returning -EAGAIN */
+		else if (ckd_timespec_add(time_fromboot(), *timeout, &deadline))
+			err = -ERANGE;
+		if (err) {
 			sem->count++;
+			goto out;
 		}
 	}
 
-	spinlock_release_irq_restore(&sem->lock, &irq_flags);
-	return errno;
-}
-
-int semaphore_wait_timed(struct semaphore* sem, time_t us, int flags) {
-	int errno = 0;
 	struct thread* thread = current_thread();
+	list_add_tail(&sem->wait_queue, &thread->sleep_link);
+	err = sched_prepare_sleep(timed ? &deadline : NULL, flags);
+	if (unlikely(err)) {
+		list_remove(&thread->sleep_link);
+		sem->count++;
+		goto out;
+	}
 
-	unsigned long irq_flags;
+	spinlock_release_irq_restore(&sem->lock, &irq_flags);
+	err = schedule();
 	spinlock_acquire_irq_save(&sem->lock, &irq_flags);
 
-	if (--sem->count >= 0) {
-		spinlock_release_irq_restore(&sem->lock, &irq_flags);
-		return 0;
-	} else if (us == 0) {
-		sem->count++;
-		spinlock_release_irq_restore(&sem->lock, &irq_flags);
-		return -ETIME;
+	/* This handles a race where a signal or timeout has happened, but another thread has called semaphore_signal() at the same time */
+	if (err) {
+		if (list_node_linked(&thread->sleep_link)) {
+			list_remove(&thread->sleep_link); /* Nothing else woke us up, remove ourselves from the queue */
+			sem->count++;
+		} else {
+			err = 0; /* semaphore_signal() won the race */
+		}
 	}
 
-	flags |= SLEEP_TIMEOUT;
-	list_add_tail(&sem->wait_queue, &thread->sleep_link);
-	errno = sched_prepare_sleep(us, flags);
-	if (errno) {
-		list_remove(&thread->sleep_link);
-		spinlock_release_irq_restore(&sem->lock, &irq_flags);
-		return errno;
-	}
-
+out:
 	spinlock_release_irq_restore(&sem->lock, &irq_flags);
-
-	errno = schedule();
-	if (errno == -EINTR)
-		bug(!(flags & SLEEP_INTERRUPTIBLE));
-	return handle_wakeup_race(sem, thread, errno);
+	return err;
 }
 
 void semaphore_signal(struct semaphore* sem) {
 	unsigned long irq_flags;
 	spinlock_acquire_irq_save(&sem->lock, &irq_flags);
 
-	if (++sem->count <= 0 && !list_empty(&sem->wait_queue)) {
+	if (++sem->count <= 0) {
+		bug(list_empty(&sem->wait_queue));
 		struct thread* thread = list_first_entry(&sem->wait_queue, struct thread, sleep_link);
 		list_remove(&thread->sleep_link);
 		sched_wakeup(thread, 0);
@@ -100,28 +73,22 @@ int semaphore_reset(struct semaphore* sem) {
 	unsigned long irq_flags;
 	spinlock_acquire_irq_save(&sem->lock, &irq_flags);
 
-	int ret = -EBUSY;
-	if (!list_empty(&sem->wait_queue))
-		goto out;
+	int err = 0;
+	if (list_empty(&sem->wait_queue))
+		sem->count = 0;
+	else
+		err = -EBUSY;
 
-	ret = 0;
-	sem->count = 0;
-out:
 	spinlock_release_irq_restore(&sem->lock, &irq_flags);
-	return ret;
+	return err;
 }
 
-bool semaphore_try(struct semaphore* sem) {
-	bool ret = false;
-
-	unsigned long irq_flags;
-	spinlock_acquire_irq_save(&sem->lock, &irq_flags);
-
-	if (sem->count > 0) {
-		sem->count--;
-		ret = true;
+int semaphore_try(struct semaphore* sem) {
+	const struct timespec ts = { .tv_sec = 0, .tv_nsec = 0 };
+	const int err = semaphore_wait(sem, &ts, SLEEP_TIMEOUT);
+	if (err) {
+		bug(err != -ETIME);
+		return -EAGAIN;
 	}
-
-	spinlock_release_irq_restore(&sem->lock, &irq_flags);
-	return ret;
+	return 0;
 }

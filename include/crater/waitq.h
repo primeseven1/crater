@@ -100,20 +100,19 @@ unsigned int waitq_wake_locked(struct waitq* wq, unsigned int nr_exclusive, unsi
 struct __waitq_wait {
 	struct waitq* wq;
 	struct waitq_entry entry;
-	struct timespec deadline;
-	bool timed;
+	const struct timespec* deadline;
 	int flags;
 	unsigned long irq_flags;
 };
 
-int __waitq_wait_start(struct __waitq_wait* wait, struct waitq* wq, bool (*cb)(struct waitq_entry*, unsigned long), void* private, bool exclusive, bool timed, time_t us, int flags);
+int __waitq_wait_start(struct __waitq_wait* wait, struct waitq* wq, bool (*cb)(struct waitq_entry*, unsigned long), void* private, bool exclusive, const struct timespec* deadline, int flags);
 int __waitq_wait_sleep(struct __waitq_wait* wait);
 int __waitq_wait_finish(struct __waitq_wait* wait, int err);
 
-#define __waitq_wait_event(wq, cond, cb, private, exclusive, timed, us, flags) \
+#define __waitq_wait_event(wq, cond, cb, private, exclusive, deadline, flags) \
 	({ \
 		struct __waitq_wait ____wqw; \
-		int ____wqw_err = __waitq_wait_start(&____wqw, (wq), (cb), (private), (exclusive), (timed), (us), (flags)); \
+		int ____wqw_err = __waitq_wait_start(&____wqw, (wq), (cb), (private), (exclusive), (deadline), (flags)); \
 		if (____wqw_err == 0) { \
 			while (1) { \
 				if (cond) { \
@@ -144,25 +143,26 @@ int __waitq_wait_finish(struct __waitq_wait* wait, int err);
  * @retval -EINTR Interrupted by a signal
  * @retval 0 Success
  */
-#define waitq_wait_event(wq, cond, cb, private, flags) __waitq_wait_event(wq, cond, cb, private, false, false, 0, flags)
+#define waitq_wait_event(wq, cond, cb, private, flags) __waitq_wait_event(wq, cond, cb, private, false, NULL, flags)
 
 /**
  * @brief Wait for an event with a timeout
  * @see waitq_wait_event()
- * @param us The number of microseconds before timing out
- * @retval 0 Succesful
+ * @param deadline The time from boot to stop waiting, NULL waits forever
+ * @retval 0 Successful
  * @retval -ETIME Timed out
+ * @retval -EINVAL Invalid timeout
  */
-#define waitq_wait_event_timed(wq, cond, cb, private, us, flags) __waitq_wait_event(wq, cond, cb, private, false, true, us, flags)
+#define waitq_wait_event_timed(wq, cond, cb, private, deadline, flags) __waitq_wait_event(wq, cond, cb, private, false, deadline, flags)
 
 /**
  * @brief The exclusive variant of waitq_wait_event()
  * @see waitq_wait_event()
  */
-#define waitq_wait_event_exclusive(wq, cond, cb, private, flags) __waitq_wait_event(wq, cond, cb, private, true, false, 0, flags)
+#define waitq_wait_event_exclusive(wq, cond, cb, private, flags) __waitq_wait_event(wq, cond, cb, private, true, NULL, flags)
 
 /**
  * @brief The exclusive variant of waitq_wait_event_timed()
  * @see waitq_wait_event_timed()
  */
-#define waitq_wait_event_exclusive_timed(wq, cond, cb, private, us, flags) __waitq_wait_event(wq, cond, cb, private, true, true, us, flags)
+#define waitq_wait_event_exclusive_timed(wq, cond, cb, private, deadline, flags) __waitq_wait_event(wq, cond, cb, private, true, deadline, flags)

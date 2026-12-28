@@ -56,7 +56,7 @@ struct hashtable* hashtable_create(unsigned int bucket_count, size_t value_size)
  * @param key The key to use. This is copied over
  * @param value The value to use, this is also copied over
  *
- * @retval 0 Succesful
+ * @retval 0 Successful
  * @retval -ENOMEM Cannot allocate memory for new value
  */
 int hashtable_insert(struct hashtable* table, const void* key, size_t key_size, const void* value);

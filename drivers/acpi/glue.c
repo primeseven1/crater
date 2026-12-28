@@ -228,13 +228,19 @@ void uacpi_kernel_restore_interrupts(uacpi_interrupt_state state) {
 
 uacpi_status uacpi_kernel_wait_for_semaphore(uacpi_handle handle, uacpi_u16 timeout) {
 	struct semaphore* sem = handle;
-	if (semaphore_try(sem)) /* This code can run before a scheduler is up. So try the semaphore first before attempting to sleep */
+	if (semaphore_try(sem) == 0) /* This code can run before a scheduler is up. So try the semaphore first before attempting to sleep */
 		return UACPI_STATUS_OK;
 	if (timeout == 0)
 		return UACPI_STATUS_TIMEOUT;
 
-	int err = (timeout == 0xFFFF) ? semaphore_wait(sem, 0) : semaphore_wait_timed(sem, timeout, 0);
-	return acpi_errno_to_uacpi_status(err);
+	struct timespec ts = { .tv_sec = 0, .tv_nsec = 0 };
+	int flags = 0;
+	if (timeout != 0xFFFF) {
+		ts = timespec_from_ms(timeout);
+		flags |= SLEEP_TIMEOUT;
+	}
+
+	return acpi_errno_to_uacpi_status(semaphore_wait(sem, &ts, flags));
 }
 
 void uacpi_kernel_signal_semaphore(uacpi_handle handle) {

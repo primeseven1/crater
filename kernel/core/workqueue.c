@@ -9,7 +9,7 @@
 static int worker(void* arg) {
 	struct workqueue* wq = arg;
 	while (1) {
-		if (semaphore_wait(&wq->sem, 0) != 0)
+		if (semaphore_wait(&wq->sem, NULL, 0) != 0)
 			continue;
 
 		struct workqueue_item* item = NULL;
@@ -28,7 +28,7 @@ static int worker(void* arg) {
 		if (likely(item))
 			item->fn(item->arg);
 		else
-			printk(PRINTK_WARN "workqueue%s: Signaled but has no work\n", wq->name);
+			printk(PRINTK_WARN "workqueue-%s: Signaled but has no work\n", wq->name);
 
 		spinlock_acquire_irq_save(&wq->lock, &irq_flags);
 

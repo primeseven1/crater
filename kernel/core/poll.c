@@ -89,10 +89,8 @@ static inline bool poll_table_take_trigger(struct poll_table* pt) {
 	return true;
 }
 
-int poll_table_sleep(struct poll_table* pt, time_t us, int flags) {
-	if (us < 0)
-		return waitq_wait_event(&pt->wq, poll_table_take_trigger(pt), NULL, NULL, flags);
-	return waitq_wait_event_timed(&pt->wq, poll_table_take_trigger(pt), NULL, NULL, us, flags);
+int poll_table_sleep(struct poll_table* pt, const struct timespec* deadline, int flags) {
+	return waitq_wait_event_timed(&pt->wq, poll_table_take_trigger(pt), NULL, NULL, deadline, flags);
 }
 
 static int poll_scan(struct poll_vnode* vnodes, size_t count, struct poll_table* pt) {
@@ -113,21 +111,17 @@ static int poll_scan(struct poll_vnode* vnodes, size_t count, struct poll_table*
 	return ready;
 }
 
-int poll_vnodes(struct poll_vnode* vnodes, size_t count, time_t us, int flags) {
+int poll_vnodes(struct poll_vnode* vnodes, size_t count, const struct timespec* deadline, int flags) {
 	if (count > INT_MAX)
 		return -EINVAL;
 
 	struct poll_table pt;
 	poll_table_init(&pt);
 
-	bool timed_out = false;
-	struct timespec deadline = { .tv_sec = 0, .tv_nsec = 0 };
-	if (us == 0) {
-		timed_out = true;
+	/* If the deadline already passed, only check without sleeping */
+	bool timed_out = deadline && timespec_cmp(time_fromboot(), *deadline) >= 0;
+	if (timed_out)
 		pt.registering = false;
-	} else if (us > 0) {
-		deadline = timespec_add(time_fromboot(), timespec_from_us(us));
-	}
 
 	int ready;
 	int err = 0;
@@ -142,17 +136,7 @@ int poll_vnodes(struct poll_vnode* vnodes, size_t count, time_t us, int flags) {
 		if (err)
 			break;
 
-		time_t remaining = -1;
-		if (us > 0) {
-			const struct timespec now = time_fromboot();
-			if (timespec_cmp(now, deadline) >= 0)
-				break;
-			remaining = timespec_us(timespec_sub(deadline, now));
-			if (remaining == 0)
-				remaining = 1;
-		}
-
-		err = poll_table_sleep(&pt, remaining, flags);
+		err = poll_table_sleep(&pt, deadline, flags);
 		if (err) {
 			if (err == -ETIME)
 				timed_out = true; /* Do one last scan */

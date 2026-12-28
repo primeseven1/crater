@@ -2,6 +2,7 @@
 #include <crater/poll.h>
 #include <crater/slab.h>
 #include <crater/usercopy.h>
+#include <crater/timekeeper.h>
 #include <crater/format.h>
 
 #define TTY_CHUNK_SIZE 256
@@ -365,10 +366,8 @@ static bool tty_can_read_unlocked(struct tty* tty) {
 	return ret;
 }
 
-static int tty_wait_until_readable(struct tty* tty, time_t us) {
-	if (us < 0)
-		return waitq_wait_event(&tty->read_wq, tty_can_read_unlocked(tty), NULL, NULL, SLEEP_INTERRUPTIBLE);
-	return waitq_wait_event_timed(&tty->read_wq, tty_can_read_unlocked(tty), NULL, NULL, us, SLEEP_INTERRUPTIBLE);
+static inline int tty_wait_until_readable(struct tty* tty, const struct timespec* deadline) {
+	return waitq_wait_event_timed(&tty->read_wq, tty_can_read_unlocked(tty), NULL, NULL, deadline, SLEEP_INTERRUPTIBLE);
 }
 
 /* Take input out of the buffer. In canonical mode this stops at the end of a line, and line_end is set when it's reached */
@@ -434,24 +433,24 @@ static int tty_read(struct chrdev* chrdev, struct uio* uio, int ioflags, const s
 		 * Otherwise VMIN and VTIME decide: VMIN is how many bytes the read wants before it returns, and VTIME is
 		 * a timeout in tenths of a second, either for the first byte (VMIN == 0) or between two bytes (VMIN > 0).
 		 */
-		time_t timeout = -1;
+		bool timed = false;
 		if (!canonical) {
 			if (vmin == 0) {
 				if (total || vtime == 0)
 					break;
-				timeout = (time_t)vtime * 100000;
+				timed = true;
 			} else {
 				if (total >= MIN((size_t)vmin, wanted))
 					break;
-				if (vtime && total)
-					timeout = (time_t)vtime * 100000;
+				timed = vtime && total;
 			}
 		}
 
 		if (ioflags & VFS_FLAG_NONBLOCKING)
 			return total ? 0 : -EAGAIN;
 
-		int err = tty_wait_until_readable(tty, timeout);
+		struct timespec deadline = timespec_add(time_fromboot(), timespec_from_ms((i64)vtime * 100));
+		int err = tty_wait_until_readable(tty, timed ? &deadline : NULL);
 		if (err == -ETIME)
 			break;
 		if (err)

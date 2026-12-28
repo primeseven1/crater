@@ -68,20 +68,17 @@ unsigned int waitq_wake(struct waitq* wq, unsigned int nr_exclusive, unsigned lo
 	return nr_woken;
 }
 
-int __waitq_wait_start(struct __waitq_wait* wait, struct waitq* wq, bool (*cb)(struct waitq_entry*, unsigned long), void* private, bool exclusive, bool timed, time_t us, int flags) {
+int __waitq_wait_start(struct __waitq_wait* wait, struct waitq* wq, bool (*cb)(struct waitq_entry*, unsigned long), void* private, bool exclusive, const struct timespec* deadline, int flags) {
 	bug(in_interrupt());
-	if (flags & SLEEP_TIMEOUT)
-		return -EINVAL;
-	if (timed && us < 0)
+
+	if ((flags & SLEEP_TIMEOUT) || (deadline && (deadline->tv_sec < 0 || !timespec_valid(*deadline))))
 		return -EINVAL;
 
 	wait->wq = wq;
 	waitq_entry_init(&wait->entry, current_thread(), cb, private);
 	if (exclusive)
 		wait->entry.flags |= WAITQ_ENTRY_EXCLUSIVE;
-	wait->timed = timed;
-	if (timed)
-		wait->deadline = timespec_add(time_fromboot(), timespec_from_us(us));
+	wait->deadline = deadline;
 	wait->flags = flags;
 
 	spinlock_acquire_irq_save(&wq->lock, &wait->irq_flags);
@@ -90,21 +87,15 @@ int __waitq_wait_start(struct __waitq_wait* wait, struct waitq* wq, bool (*cb)(s
 }
  
 int __waitq_wait_sleep(struct __waitq_wait* wait) {
-	time_t us = 0;
 	int flags = wait->flags;
- 
-	if (wait->timed) {
+	if (wait->deadline) {
 		const struct timespec now = time_fromboot();
-		if (timespec_cmp(now, wait->deadline) >= 0)
+		if (timespec_cmp(now, *wait->deadline) >= 0)
 			return -ETIME;
-		us = timespec_us(timespec_sub(wait->deadline, now));
-		if (us == 0)
-			us = 1;
-		flags |= SLEEP_TIMEOUT;
 	}
  
 	wait->entry.flags &= ~WAITQ_ENTRY_WOKEN;
-	int err = sched_prepare_sleep(us, flags);
+	int err = sched_prepare_sleep(wait->deadline, flags);
 	if (err)
 		return err;
  
