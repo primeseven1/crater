@@ -16,6 +16,7 @@ struct proc {
 	struct list_head thread_list;
 	unsigned int thread_count;
 	bool no_more_threads;
+	struct waitq one_thread;
 	spinlock_t thread_list_lock;
 	struct vnode* cwd, *root;
 	mutex_t cwd_root_mtx;
@@ -57,14 +58,14 @@ int proc_get(pid_t pid, struct proc** out);
 struct proc* proc_create(void);
 
 /**
- * @brief Called when a process refcount goes to zero
+ * @brief PROC_RELEASE() uses this
  *
- * Do not call this function directly, use PROC_RELEASE(), which will
- * call this function when the refcount hits zero.
+ * This function is not safe to call from an atomic context,
+ * as it can sleep.
  *
  * @param proc The process
  */
-void proc_inactive(struct proc* proc);
+void proc_release(struct proc* proc);
 
 /**
  * @brief Terminate the current process
@@ -91,12 +92,7 @@ void proc_thread_detach(struct thread* thread);
 
 #define PROC_HOLD(p) \
 	do { \
-		static_assert(__builtin_types_compatible_p(typeof(p), struct proc*), "__builtin_types_compatible_p(typeof(p), struct proc*)"); \
-		atomic_add_fetch(&(p)->refcnt, 1); \
+		struct proc* const ____p = (p); \
+		atomic_add_fetch(&____p->refcnt, 1); \
 	} while (0)
-#define PROC_RELEASE(p) \
-	do { \
-		static_assert(__builtin_types_compatible_p(typeof(p), struct proc*), "__builtin_types_compatible_p(typeof(p), struct proc*)"); \
-		if (atomic_sub_fetch(&(p)->refcnt, 1) == 0) \
-			proc_inactive(p); \
-	} while (0)
+#define PROC_RELEASE(p) proc_release(p)

@@ -17,6 +17,7 @@ static struct proc kernel_proc = {
 	.thread_list = LIST_HEAD_INITIALIZER(kernel_proc.thread_list),
 	.thread_count = 0,
 	.no_more_threads = false,
+	.one_thread = WAITQ_INITIALIZER(kernel_proc.one_thread),
 	.thread_list_lock = SPINLOCK_INITIALIZER,
 	.cwd = NULL, .root = NULL,
 	.cwd_root_mtx = MUTEX_INITIALIZER(kernel_proc.cwd_root_mtx),
@@ -31,19 +32,19 @@ struct proc* current_proc(void) {
 }
 
 int proc_get(pid_t pid, struct proc** out) {
-	if (pid == 0) {
-		*out = &kernel_proc;
-		PROC_HOLD(*out);
-		return 0;
+	int err = 0;
+	mutex_acquire(&process_table_mtx);
+
+	struct proc* tmp;
+	if (hashtable_search(process_table, &pid, sizeof(pid), &tmp) == 0) {
+		PROC_HOLD(tmp);
+		*out = tmp;
+	} else {
+		err = -ESRCH;
 	}
 
-	mutex_acquire(&process_table_mtx);
-	int err = hashtable_search(process_table, &pid, sizeof(pid), out);
-	if (err == 0)
-		PROC_HOLD(*out);
 	mutex_release(&process_table_mtx);
-
-	return err ? -ESRCH : 0;
+	return err;
 }
 
 struct proc* proc_create(void) {
@@ -71,37 +72,72 @@ struct proc* proc_create(void) {
 	list_head_init(&proc->thread_list);
 	proc->thread_count = 0;
 	proc->no_more_threads = false;
+	waitq_init(&proc->one_thread);
 	spinlock_init(&proc->thread_list_lock);
-	proc->cwd = NULL;
-	proc->root = NULL;
 	mutex_init(&proc->cwd_root_mtx);
 	mutex_init(&proc->fd_mtx);
 	proc->exit_code = 0;
 	atomic_store(&proc->refcnt, 1);
 
+	struct proc* current = current_proc();
+	mutex_acquire(&current->cwd_root_mtx);
+
+	proc->cwd = current->cwd;
+	proc->root = current->root;
+	if (proc->cwd)
+		VOP_HOLD(proc->cwd);
+	if (proc->root)
+		VOP_HOLD(proc->root);
+
+	mutex_release(&current->cwd_root_mtx);
+
 	mutex_acquire(&process_table_mtx);
 	int err = hashtable_insert(process_table, &proc->pid, sizeof(proc->pid), &proc);
 	mutex_release(&process_table_mtx);
-	if (err) {
+	if (unlikely(err)) {
 		mm_destroy(proc->mm_struct);
 		fd_destroy_table(proc->fd_table);
+		if (proc->cwd)
+			VOP_RELEASE(proc->cwd);
+		if (proc->root)
+			VOP_RELEASE(proc->root);
+
 		slab_cache_free(process_cache, proc);
-		return NULL;
+		proc = NULL;
 	}
+
 	return proc;
 }
 
-/* TODO: Fix a race where proc_get() can get a reference while this is running */
-void proc_inactive(struct proc* proc) {
-	bug(proc == &kernel_proc);
-
+void proc_release(struct proc* proc) {
 	mutex_acquire(&process_table_mtx);
-	bug(hashtable_remove(process_table, &proc->pid, sizeof(proc->pid)) != 0);
+
+	const bool inactive = (atomic_sub_fetch(&proc->refcnt, 1) == 0);
+	if (inactive) {
+		bug(proc == &kernel_proc);
+		bug(hashtable_remove(process_table, &proc->pid, sizeof(proc->pid)) != 0);
+	}
+
 	mutex_release(&process_table_mtx);
 
-	mm_destroy(proc->mm_struct);
-	fd_destroy_table(proc->fd_table);
-	slab_cache_free(process_cache, proc);
+	if (inactive) {
+		mm_destroy(proc->mm_struct);
+		fd_destroy_table(proc->fd_table);
+		if (proc->cwd)
+			VOP_RELEASE(proc->cwd);
+		if (proc->root)
+			VOP_RELEASE(proc->root);
+
+		slab_cache_free(process_cache, proc);
+	}
+}
+
+static inline bool one_thread(struct proc* proc) {
+	unsigned long irq_flags;
+	spinlock_acquire_irq_save(&proc->thread_list_lock, &irq_flags);
+	const bool ret = (proc->thread_count == 1);
+	spinlock_release_irq_restore(&proc->thread_list_lock, &irq_flags);
+	return ret;
 }
 
 _Noreturn void proc_terminate(int exit_code) {
@@ -135,16 +171,7 @@ _Noreturn void proc_terminate(int exit_code) {
 	if (thread_exit_now)
 		sched_thread_exit();
 
-	/* TODO: This is terrible */
-	while (1) {
-		spinlock_acquire_irq_save(&proc->thread_list_lock, &irq_flags);
-		bool one_thread = proc->thread_count == 1;
-		spinlock_release_irq_restore(&proc->thread_list_lock, &irq_flags);
-		if (one_thread)
-			break;
-		schedule();
-	}
-
+	bug(waitq_wait_event(&proc->one_thread, one_thread(proc), waitq_default_cb, NULL, 0) != 0);
 	proc->exit_code = exit_code;
 	sched_thread_exit();
 }
@@ -180,8 +207,12 @@ void proc_thread_detach(struct thread* thread) {
 
 	list_remove(&thread->proc_link);
 	proc->thread_count--;
+	const bool wake = (proc->no_more_threads && proc->thread_count == 1);
 
 	spinlock_release_irq_restore(&proc->thread_list_lock, &irq_flags);
+
+	if (wake)
+		waitq_wake(&proc->one_thread, 0, 0);
 
 	PROC_RELEASE(proc);
 	THREAD_RELEASE(thread);
@@ -195,6 +226,15 @@ static void proc_init(void) {
 	if (!process_table)
 		out_of_memory();
 	kernel_proc.mm_struct = current_cpu()->mm_struct;
+
+	struct proc* kproc = &kernel_proc;
+	int err = hashtable_insert(process_table, &kproc->pid, sizeof(kproc->pid), &kproc);
+	if (err) {
+		if (likely(err == -ENOMEM))
+			out_of_memory();
+		else
+			bug("Unhandled hashtable_insert() error");
+	}
 }
 
 INIT_TASK_DECLARE(heap_init_task, vmm_init_task);
