@@ -17,7 +17,11 @@ static int reaper0(void* arg) {
 		if (likely(!list_empty(&rq->zombie_list))) {
 			zombie = list_first_entry(&rq->zombie_list, struct thread, zombie_link);
 			list_remove(&zombie->zombie_link);
+
+			preempt_enable();
 			sched_thread_detach(zombie);
+			preempt_disable();
+
 			if (atomic_load(&zombie->refcnt) != 0) {
 				zombie->detach_time = time_fromboot();
 				zombie->reap_warn_deadline = timespec_add(zombie->detach_time, timespec_from_ms(20000));

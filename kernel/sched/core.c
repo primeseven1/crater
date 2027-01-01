@@ -24,18 +24,22 @@ int sched_thread_attach(struct thread* thread, struct proc* proc, int prio) {
 
 	atomic_store(&thread->state, THREAD_READY);
 	atomic_store(&thread->prio, prio);
-	proc_thread_attach(proc, thread);
+
+	int err = proc_thread_attach(proc, thread);
+	if (err)
+		return err;
 
 	unsigned long flags;
 	spinlock_acquire_irq_save(&rq->lock, &flags);
 
-	int err = rq->policy->ops->attach(rq, thread, prio);
+	err = rq->policy->ops->attach(rq, thread, prio);
 	if (err == 0)
 		atomic_fetch_add(&rq->thread_count, 1);
-	else
-		proc_thread_detach(thread);
 
 	spinlock_release_irq_restore(&rq->lock, &flags);
+
+	if (err != 0)
+		proc_thread_detach(thread);
 	return err;
 }
 
